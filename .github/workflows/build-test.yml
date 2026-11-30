@@ -3,6 +3,10 @@ name: Build & Test
 on:
   pull_request:
 
+# Every job only checks out and reads the repository.
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
