@@ -33,8 +33,8 @@ pub(crate) const UNARY_TIMEOUT: Duration = Duration::from_secs(30);
 ///
 /// iOS takes the bundled roots on the same reasoning (it has no
 /// `/etc/ssl/certs` either). They were exercised on an iOS simulator, where a
-/// chain tip came back over TLS from the production lightwalletd (2026-11-25).
-/// The Android emulator has not been re-observed with this change.
+/// chain tip came back over TLS from the production lightwalletd (2026-11-25),
+/// and on an arm64 Android emulator through the mobile library (2026-11-30).
 fn tls_config() -> tonic::transport::ClientTlsConfig {
     let config = tonic::transport::ClientTlsConfig::new();
 

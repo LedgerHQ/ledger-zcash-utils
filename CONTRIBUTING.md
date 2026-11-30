@@ -4,11 +4,13 @@ Rust workspace for Zcash cryptographic operations. Provides key derivation, shie
 
 ## Build targets
 
-| Target                | Script                         | Output                                  |
-| --------------------- | ------------------------------ | --------------------------------------- |
-| Node.js / Electron    | `./scripts/build-napi.sh`      | `index.*.node`                          |
-| macOS CLI (universal) | `./scripts/build-cli-macos.sh` | `dist/ledger-zcash-cli-macos-universal` |
-| Linux CLI (static)    | `./scripts/build-cli-linux.sh` | `dist/ledger-zcash-cli-linux-x86_64`    |
+| Target                | Script                              | Output                                      |
+| --------------------- | ----------------------------------- | ------------------------------------------- |
+| Node.js / Electron    | `./scripts/build-napi.sh`           | `index.*.node`                              |
+| macOS CLI (universal) | `./scripts/build-cli-macos.sh`      | `dist/ledger-zcash-cli-macos-universal`     |
+| Linux CLI (static)    | `./scripts/build-cli-linux.sh`      | `dist/ledger-zcash-cli-linux-x86_64`        |
+| iOS XCFramework       | `./scripts/build-mobile-ios.sh`     | `dist/ZcashFfiMobile.xcframework`           |
+| Android `.so` per ABI | `./scripts/build-mobile-android.sh` | `dist/android/<abi>/libzcash_ffi_mobile.so` |
 
 See [`docs/build-targets.md`](docs/build-targets.md) for prerequisites and details.
 
@@ -18,7 +20,7 @@ See [`docs/build-targets.md`](docs/build-targets.md) for prerequisites and detai
 zcash-crypto     Pure cryptographic logic (key derivation, trial/full decryption)
 zcash-sync       Async sync engine (lightwalletd / Zaino)
 zcash-ffi-node   Node.js / Electron native addon (napi-rs)
-zcash-ffi-mobile iOS / Android binding of the read path (C ABI; JNI planned)
+zcash-ffi-mobile iOS / Android binding of the read path (C ABI + JNI)
 zcash-cli        CLI binary (ledger-zcash-cli)
 ```
 

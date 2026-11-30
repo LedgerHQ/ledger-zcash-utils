@@ -12,13 +12,15 @@ Mobile libraries are built with the `mobile` profile, never `release`. The `rele
 cargo build --profile mobile -p zcash-ffi-mobile --target <ios-or-android-triple>
 ```
 
-The Android JVM cannot call a C ABI, so the same operations will also be registered as JNI methods on one Kotlin class. That JNI module is **not part of this change**: it arrives in the follow-up Android change, which will hold the Kotlin class path as a single constant (the only coupling between the library and an app package). Until then the `cdylib` exports the C ABI only.
+The Android JVM cannot call a C ABI, so on Android the same operations are also registered as JNI methods on one Kotlin class (`crates/zcash-ffi-mobile/src/ffi/jni.rs`, compiled for `target_os = "android"` only). The methods are registered from `JNI_OnLoad` rather than exported under `Java_…` names, so no symbol carries an app package. The class path is one constant, `KOTLIN_CLASS` (`com/ledger/live/ZcashFfiModule`), the only coupling between the library and an app. The Android `cdylib` therefore exports the C ABI and `JNI_OnLoad`.
+
+Build scripts and their checks: [`build-targets.md`](build-targets.md#mobile--the-mobile-profile-never-release).
 
 ## Exports
 
-Each operation exists as a Node export and a C function (declared in `crates/zcash-ffi-mobile/include/zcash_ffi_mobile.h`). The JNI column is the **planned** Kotlin method name for the follow-up Android change: no JNI method is registered yet. `READ_PATH_EXPORTS` in `crates/zcash-ffi-mobile/src/lib.rs` is the table and records those names; `tests/parity.rs` checks the Node export and C function columns, and that a planned name is present.
+Each operation exists as a Node export and a C function (declared in `crates/zcash-ffi-mobile/include/zcash_ffi_mobile.h`). The JNI column is the Kotlin method registered by `ffi/jni.rs`. `READ_PATH_EXPORTS` and `JNI_SUPPORT_METHODS` in `crates/zcash-ffi-mobile/src/lib.rs` are the tables and record each method's name and signature; `tests/parity.rs` checks the Node export and C function columns, and that the methods registered in `ffi/jni.rs` (names and signatures) are exactly the ones the tables list, so a rename or a missing registration fails a host test.
 
-| Node export              | C function                          | Planned JNI method                 | Blocks        |
+| Node export              | C function                          | JNI method                         | Blocks        |
 | ------------------------ | ----------------------------------- | ---------------------------------- | ------------- |
 | `getChainTip`            | `zcash_get_chain_tip`               | `nativeGetChainTip`                | yes           |
 | `findBlockHeight`        | `zcash_find_block_height`           | `nativeFindBlockHeight`            | yes           |
@@ -26,6 +28,14 @@ Each operation exists as a Node export and a C function (declared in `crates/zca
 | `orchardAddressFromUfvk` | `zcash_orchard_address_from_ufvk`   | `nativeOrchardAddressFromUfvk`     | no            |
 | `startSync`              | `zcash_sync_start`                  | `nativeSyncStart`                  | no            |
 | (the scan's handle)      | `zcash_sync_cancel`/`finish`/`free` | `nativeSyncCancel`/`Finish`/`Free` | `finish` only |
+
+The JNI methods take `(String…, int[] status) -> String`: the status travels in a one-element `int[]` the caller supplies, and the returned string is the result or the error message, as for the C functions. Details that differ from C:
+
+- `nativeSyncStart(paramsJson, long[] handle, int[] status)` returns the handle in `handle[0]` (`0` on failure) and an empty string on success, or the error message.
+- A scan handle is a `long` carrying the C `uint64_t`; `0` means none, and any value is memory-safe to pass to `nativeSyncCancel`, `nativeSyncFinish` and `nativeSyncFree`.
+- `nativeFindBlockHeight` takes a `long` timestamp: Java has no unsigned types, and a signed `int` would overflow in 2038. A value outside `0..=4294967295` (the `uint32_t` range of the C ABI and the engine, which reaches 2106) returns `ZCASH_ERR_INVALID_ARG`.
+- A null `String` for a required argument returns `ZCASH_ERR_NULL_ARG` with the parameter named; `network` and `ufvk` of `nativeTransactionDetails` may be null.
+- Every method calls the same functions in `core::read` as the C ABI, so results and messages are identical.
 
 `testDeriveKeys` and `testSignPczt` are deliberately not bound: a wallet takes its keys from the device, and no API here takes a mnemonic or a spending key. The write-path exports are classified as pending in `tests/parity.rs`.
 
@@ -104,4 +114,11 @@ A viewing key reveals an account's whole history. Messages built by this crate n
     --target aarch64-apple-darwin --test read_path cancel_racing_free
   ```
 
-- `tests/parity.rs` compares the binding with the committed `index.d.ts`: every Node export is classified, every read-path export has a counterpart, and the JSON shapes carry the interfaces' fields and optionality.
+- `tests/parity.rs` compares the binding with the committed `index.d.ts`: every Node export is classified, every read-path export has a counterpart, and the JSON shapes carry the interfaces' fields and optionality. It also reads `src/ffi/jni.rs` and requires its registered methods and their signatures to match the tables of `lib.rs` exactly.
+- `ffi/jni.rs` is compiled for Android only in a normal build. CI builds it for all four ABIs (job `Mobile (Android)`), and `tests/jni_host.rs` runs it on the host from a real JVM: the `jni-host-test` feature (off by default, never enabled by a consumer) compiles the module on the host and adds the JVM launcher of the `jni` crate. The test compiles `tests/java/com/ledger/live/ZcashFfiModule.java`, a stand-in with the eight `native` declarations, starts a JVM, calls `JNI_OnLoad` with it (what `System.loadLibrary` does on a device), then calls every method against the mock service: Java strings, the `int[]` status, `long` handles, nulls, and a `long` timestamp past 2038 (accepted) and outside `u32` (rejected). It does not replace a check on a device or emulator for what only Android has (the real class loader, the app's Kotlin signatures). It needs a JDK, not a JRE, and `JAVA_HOME` pointing at it; `ZCASH_SKIP_JVM_TEST=1` skips it locally and CI never sets that.
+
+  ```bash
+  JAVA_HOME=/path/to/jdk cargo test -p zcash-ffi-mobile --features jni-host-test --test jni_host
+  ```
+
+  CI runs it in the `Mobile (JNI on host)` job, only when mobile files change. A plain `cargo test` does not need a JDK, because the test is skipped at build time without the feature.
