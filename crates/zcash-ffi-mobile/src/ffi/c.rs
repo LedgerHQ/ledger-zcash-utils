@@ -1,160 +1,50 @@
-//! The read path: shared operations and their `extern "C"` doorway.
+//! The C ABI: every `extern "C"` export of the library.
 //!
-//! The functions at the top take Rust types and return `Result<String, Failure>`
-//! (the string is the JSON result). The C exports below only check pointers,
-//! decode arguments and call them through [`ffi_call`], and the JNI module calls
-//! the same functions, so the two doorways answer identically.
-//!
-//! Error messages follow one rule: an engine error is passed through verbatim
-//! (`e.to_string()`, as the Node binding does), and a message this crate writes
-//! names a parameter, never its value.
+//! Each export checks its pointers, decodes its arguments and calls the shared
+//! function in [`crate::core::read`] through [`ffi_call`], which also turns a
+//! panic into [`ZCASH_ERR_PANIC`].
 
+use std::ffi::CString;
 use std::os::raw::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::Mutex;
 
-use tokio::task::{AbortHandle, JoinHandle};
-use zcash_sync::sync as engine;
-
-use crate::dto::{
-    SyncChunkResult, SyncParams, TransactionDetailsRequest, TransactionDetailsResult,
-};
-use crate::runtime::{block_on, runtime};
+use crate::core::read::{self, ZcashSyncHandle};
 use crate::{
-    ffi_call, read_c_str, read_opt_c_str, write_out, Failure, ZCASH_ERR_CANCELLED,
-    ZCASH_ERR_ENGINE, ZCASH_ERR_INVALID_ARG, ZCASH_ERR_NULL_ARG, ZCASH_ERR_PANIC, ZCASH_OK,
+    ffi_call, read_c_str, read_opt_c_str, write_out, ZCASH_ERR_NULL_ARG, ZCASH_ERR_PANIC, ZCASH_OK,
 };
 
-fn engine_failure(e: impl std::fmt::Display) -> Failure {
-    (ZCASH_ERR_ENGINE, e.to_string())
-}
-
-/// A JSON argument that failed to decode. Only the kind of failure is reported:
-/// serde's own text can quote the offending value.
-fn invalid_json(name: &str, e: &serde_json::Error) -> Failure {
-    let kind = match e.classify() {
-        serde_json::error::Category::Io => "unreadable",
-        serde_json::error::Category::Syntax => "malformed JSON",
-        serde_json::error::Category::Data => "wrong shape",
-        serde_json::error::Category::Eof => "truncated JSON",
-    };
-    (
-        ZCASH_ERR_INVALID_ARG,
-        format!("{name} is not valid: {kind}"),
-    )
-}
-
-fn to_json<T: serde::Serialize>(value: &T) -> Result<String, Failure> {
-    serde_json::to_string(value).map_err(engine_failure)
-}
-
-// ─── shared operations ────────────────────────────────────────────────────────
-
-pub(crate) fn orchard_address(ufvk: &str) -> Result<String, Failure> {
-    zcash_crypto::keys::orchard_address_from_ufvk(ufvk).map_err(engine_failure)
-}
-
-pub(crate) fn chain_tip(grpc_url: &str) -> Result<String, Failure> {
-    let tip =
-        block_on(zcash_sync::client::chain_tip(grpc_url.to_owned()))?.map_err(engine_failure)?;
-    to_json(&tip)
-}
-
-pub(crate) fn find_block_height(grpc_url: &str, timestamp: u32) -> Result<String, Failure> {
-    let height = block_on(zcash_sync::client::find_block_height(
-        grpc_url.to_owned(),
-        timestamp,
-    ))?
-    .map_err(engine_failure)?;
-    to_json(&height)
-}
-
-pub(crate) fn transaction_details(
-    grpc_url: &str,
-    requests_json: &str,
-    network: Option<&str>,
-    ufvk: Option<&str>,
-) -> Result<String, Failure> {
-    let network = zcash_crypto::network::parse_network(network).map_err(engine_failure)?;
-
-    let requests: Vec<TransactionDetailsRequest> =
-        serde_json::from_str(requests_json).map_err(|e| invalid_json("requests_json", &e))?;
-    let requests = requests
-        .into_iter()
-        .map(TransactionDetailsRequest::into_engine)
-        .collect::<Result<Vec<_>, String>>()
-        .map_err(|message| (ZCASH_ERR_ENGINE, message))?;
-
-    let results = block_on(zcash_sync::client::transaction_details(
-        grpc_url.to_owned(),
-        requests,
-        network,
-        ufvk.map(str::to_owned),
-    ))?
-    .map_err(engine_failure)?;
-
-    let results: Vec<TransactionDetailsResult> = results.into_iter().map(Into::into).collect();
-    to_json(&results)
-}
-
-// ─── scan handle ──────────────────────────────────────────────────────────────
-
-type ScanTask = JoinHandle<anyhow::Result<engine::SyncResult>>;
-
-/// A scan running on the shared runtime.
+/// Derive the Orchard-only unified address from an encoded UFVK.
 ///
-/// `abort` cancels without a lock. `join` is taken once, by `finish`, and the
-/// lock is released before the wait, so a scan being waited on blocks no other
-/// call and `cancel` can reach it meanwhile.
-pub struct ZcashSyncHandle {
-    abort: AbortHandle,
-    join: Mutex<Option<ScanTask>>,
+/// This is the address the Ledger device displays and matches. It is **not** the
+/// multi-receiver unified address; see
+/// `zcash_crypto::keys::orchard_address_from_ufvk`. Non-blocking.
+///
+/// # Safety
+/// `ufvk` must be a valid NUL-terminated C string; `out` must be a writable
+/// pointer to a `*mut c_char`. On [`ZCASH_OK`] or any error except
+/// [`ZCASH_ERR_NULL_ARG`], `*out` is owned by the caller and must be released
+/// with [`zcash_string_free`].
+#[no_mangle]
+pub unsafe extern "C" fn zcash_orchard_address_from_ufvk(
+    ufvk: *const c_char,
+    out: *mut *mut c_char,
+) -> i32 {
+    if ufvk.is_null() || out.is_null() {
+        return ZCASH_ERR_NULL_ARG;
+    }
+    ffi_call(out, || read::orchard_address(read_c_str(ufvk, "ufvk")?))
 }
 
-pub(crate) fn sync_start(params_json: &str) -> Result<Box<ZcashSyncHandle>, Failure> {
-    let params: SyncParams =
-        serde_json::from_str(params_json).map_err(|e| invalid_json("params_json", &e))?;
-    let params: engine::SyncParams = params.into();
-
-    let runtime = runtime()?;
-    #[cfg(test)]
-    let force_panic = crate::test_hooks::task_panic_forced();
-    let task = runtime.spawn(async move {
-        #[cfg(test)]
-        if force_panic {
-            panic!("forced panic in the scan task");
-        }
-        engine::run_sync(params).await
-    });
-
-    Ok(Box::new(ZcashSyncHandle {
-        abort: task.abort_handle(),
-        join: Mutex::new(Some(task)),
-    }))
-}
-
-pub(crate) fn sync_finish(handle: &ZcashSyncHandle) -> Result<String, Failure> {
-    let task = handle
-        .join
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .take();
-    let Some(task) = task else {
-        return Err((
-            ZCASH_ERR_INVALID_ARG,
-            "the scan was already finished".to_string(),
-        ));
-    };
-
-    match block_on(task)? {
-        Ok(Ok(result)) => to_json(&SyncChunkResult::from(result)),
-        Ok(Err(e)) => Err(engine_failure(e)),
-        Err(e) if e.is_cancelled() => Err((ZCASH_ERR_CANCELLED, "sync was cancelled".to_string())),
-        Err(_) => Err((ZCASH_ERR_PANIC, "the scan task panicked".to_string())),
+/// Release a string returned through an out parameter. NULL is a no-op.
+///
+/// # Safety
+/// `s` must be null or a pointer this crate returned, not yet released.
+#[no_mangle]
+pub unsafe extern "C" fn zcash_string_free(s: *mut c_char) {
+    if !s.is_null() {
+        let _ = catch_unwind(AssertUnwindSafe(|| drop(CString::from_raw(s))));
     }
 }
-
-// ─── C exports ────────────────────────────────────────────────────────────────
 
 /// Current chain tip height. Blocking. `*out` is a JSON number.
 ///
@@ -170,7 +60,7 @@ pub unsafe extern "C" fn zcash_get_chain_tip(
     if grpc_url.is_null() || out.is_null() {
         return ZCASH_ERR_NULL_ARG;
     }
-    ffi_call(out, || chain_tip(read_c_str(grpc_url, "grpc_url")?))
+    ffi_call(out, || read::chain_tip(read_c_str(grpc_url, "grpc_url")?))
 }
 
 /// Height of the latest block at or before `timestamp`. Blocking. `*out` is a
@@ -188,7 +78,7 @@ pub unsafe extern "C" fn zcash_find_block_height(
         return ZCASH_ERR_NULL_ARG;
     }
     ffi_call(out, || {
-        find_block_height(read_c_str(grpc_url, "grpc_url")?, timestamp)
+        read::find_block_height(read_c_str(grpc_url, "grpc_url")?, timestamp)
     })
 }
 
@@ -211,7 +101,7 @@ pub unsafe extern "C" fn zcash_transaction_details(
         return ZCASH_ERR_NULL_ARG;
     }
     ffi_call(out, || {
-        transaction_details(
+        read::transaction_details(
             read_c_str(grpc_url, "grpc_url")?,
             read_c_str(requests_json, "requests_json")?,
             read_opt_c_str(network, "network")?,
@@ -243,7 +133,7 @@ pub unsafe extern "C" fn zcash_sync_start(
     let result = catch_unwind(AssertUnwindSafe(|| {
         #[cfg(test)]
         crate::test_hooks::panic_if_forced();
-        sync_start(read_c_str(params_json, "params_json")?)
+        read::sync_start(read_c_str(params_json, "params_json")?)
     }));
     match result {
         Ok(Ok(handle)) => {
@@ -273,8 +163,8 @@ pub unsafe extern "C" fn zcash_sync_cancel(handle: *mut ZcashSyncHandle) {
 
 /// Wait for the scan to end or to be cancelled. Blocking. `*out` on success is
 /// `{"transactions":[...],"stats":{...}}`; a cancelled scan returns
-/// [`ZCASH_ERR_CANCELLED`] and nothing partial. A second call on the same handle
-/// returns [`ZCASH_ERR_INVALID_ARG`].
+/// [`ZCASH_ERR_CANCELLED`](crate::ZCASH_ERR_CANCELLED) and nothing partial. A second call on the same handle
+/// returns [`ZCASH_ERR_INVALID_ARG`](crate::ZCASH_ERR_INVALID_ARG).
 ///
 /// # Safety
 /// `handle` must be a live handle and `out` a writable pointer. Ownership of
@@ -288,7 +178,7 @@ pub unsafe extern "C" fn zcash_sync_finish(
         return ZCASH_ERR_NULL_ARG;
     }
     let handle = &*handle;
-    ffi_call(out, || sync_finish(handle))
+    ffi_call(out, || read::sync_finish(handle))
 }
 
 /// Abort the scan if it is still running, then release the handle. NULL is a
@@ -311,7 +201,8 @@ pub unsafe extern "C" fn zcash_sync_free(handle: *mut ZcashSyncHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{test_hooks, zcash_string_free};
+    use crate::test_hooks;
+    use crate::{ZCASH_ERR_ENGINE, ZCASH_ERR_INVALID_ARG, ZCASH_ERR_INVALID_UTF8};
     use std::ffi::{CStr, CString};
 
     const PARAMS_NO_KEY: &str =
@@ -400,34 +291,132 @@ mod tests {
         assert_eq!(message, "params_json is not valid: wrong shape");
     }
 
-    #[test]
-    fn invalid_json_kinds_are_reported_without_content() {
-        let syntax = serde_json::from_str::<SyncParams>("{").unwrap_err();
-        assert_eq!(
-            invalid_json("p", &syntax).1,
-            "p is not valid: truncated JSON"
-        );
-        let syntax = serde_json::from_str::<SyncParams>("nope").unwrap_err();
-        assert_eq!(
-            invalid_json("p", &syntax).1,
-            "p is not valid: malformed JSON"
-        );
+    // Device-conformance vectors, copied from
+    // `crates/zcash-crypto/tests/get_orchard_address.rs`, which sources them from
+    // app-zcash `tests/standalone/test_pubkey_cmd.py`. Asserting them here means
+    // the FFI returns the same bytes the hardware displays, not merely whatever
+    // the Rust layer happens to produce.
+    const UFVK0: &str = "uview1zkk7f8hp2m5v09kq7h29vkgngwhhvgy2ey32cy5j0kp69g7ju2vqjvnue03u99z382rtkgvj3f8vtqdtxfxvgjytezgt39dqc0lyt2sj084jdq4md69snc3wxdcl8uah8sxw3rrt9pnxnfl3r4xnczapts7gr4l0cuell7dcjv36gkdcsl4axps827xt6fgmfl78zlhddec72tn2p0eqnpkuy7a08puhj97v0ahxuqlyzmyqtldqnc0p3696d9ww8x6mpd56mz6w32twryevru2rx34lf8dtqsp50gar";
+    const EXPECTED0: &str = "u1u2h4ce7e2cn3z4nzur95muq2dl4da9x8h8kdp2l80gm9nl9raj8zzpx79ycjnfvar4v5exea5pqr5y9qsnlp0cdunwf9yjjx5c4q7ar9";
+    const UFVK1: &str = "uview15lcx60j8zufp6qe5xveppqjjw3ukg5n90ln8uhgdxukp60tejk626763gffftfw4a2mjkxy4s9mpjdd6ckfkecz846jdvth57djchnpq7699v09g7eu9xnyyfeqtvm5jxhvpn6dxkzqq3726xwhxmn458a8hd2agvl30r2kz9cde8d8nd3e7akdkufuzp3hyule9v0w3a6qx5p5fx8qa3wvjcj9qg9ypnr56m672rsv9y8fqn20usqzhxmrnmm2jf7gnh8kdk68dyvej9jlsm522w24jvce0lcqpn3mf";
+    const EXPECTED1: &str = "u1n4d94z4l9zs0kxhhytwyktg3rsmr9u0eagt3kn78j9m3lmnuzswuwn63az5jzfwqmvrfn0g8s3rvvg0wr0pklnkejm6d69hv8u5g6w9e";
+
+    /// Drive the FFI exactly as a C caller would, and always free the result.
+    fn call(ufvk: &CStr) -> (i32, String) {
+        let mut out: *mut c_char = std::ptr::null_mut();
+        let status = unsafe { zcash_orchard_address_from_ufvk(ufvk.as_ptr(), &mut out) };
+        assert!(!out.is_null(), "a non-null-arg call must always write *out");
+        let value = unsafe { CStr::from_ptr(out) }
+            .to_str()
+            .expect("out is valid UTF-8")
+            .to_string();
+        unsafe { zcash_string_free(out) };
+        (status, value)
     }
 
     #[test]
-    fn transaction_details_rejects_a_bad_network_and_bad_requests() {
-        let err =
-            transaction_details("http://127.0.0.1:1", "[]", Some("moonnet"), None).unwrap_err();
-        assert_eq!(err.0, ZCASH_ERR_ENGINE);
+    fn account_0_matches_device_vector_through_ffi() {
+        let ufvk = CString::new(UFVK0).unwrap();
+        assert_eq!(call(&ufvk), (ZCASH_OK, EXPECTED0.to_string()));
+    }
 
-        let err = transaction_details("http://127.0.0.1:1", "not json", None, None).unwrap_err();
-        assert_eq!(err.0, ZCASH_ERR_INVALID_ARG);
+    #[test]
+    fn account_1_matches_device_vector_through_ffi() {
+        let ufvk = CString::new(UFVK1).unwrap();
+        assert_eq!(call(&ufvk), (ZCASH_OK, EXPECTED1.to_string()));
+    }
 
-        let bad_prevout =
-            r#"[{"txid":"ab","height":1,"prevouts":[{"txid":"cd","index":0,"value":"zz"}]}]"#;
-        let err = transaction_details("http://127.0.0.1:1", bad_prevout, None, None).unwrap_err();
-        assert_eq!(err.0, ZCASH_ERR_ENGINE);
-        assert!(err.1.starts_with("prevout value zz: "), "got: {}", err.1);
+    #[test]
+    fn malformed_ufvk_reports_engine_error_without_panicking() {
+        let ufvk = CString::new("uview1definitelynotavalidkey").unwrap();
+        let (status, message) = call(&ufvk);
+        assert_eq!(status, ZCASH_ERR_ENGINE);
+        assert!(!message.is_empty(), "an error must carry a message");
+    }
+
+    #[test]
+    fn empty_input_is_an_error_not_a_crash() {
+        let ufvk = CString::new("").unwrap();
+        let (status, _) = call(&ufvk);
+        assert_eq!(status, ZCASH_ERR_ENGINE);
+    }
+
+    /// A viewing key reveals the account's whole history. It must never travel
+    /// back inside an error string, where it would land in logs or crash reports.
+    #[test]
+    fn error_message_never_echoes_the_viewing_key() {
+        // Truncate a valid key so decoding fails on real key material.
+        let broken_str = &UFVK0[..UFVK0.len() - 10];
+        let broken = CString::new(broken_str).unwrap();
+        let (status, message) = call(&broken);
+        assert_eq!(status, ZCASH_ERR_ENGINE);
+        assert!(
+            !message.contains(broken_str),
+            "error message contains the whole viewing key: {message}"
+        );
+        for window in broken_str.as_bytes().windows(20) {
+            let window = std::str::from_utf8(window).unwrap();
+            assert!(
+                !message.contains(window),
+                "error message leaked viewing-key material: {message}"
+            );
+        }
+    }
+
+    #[test]
+    fn non_utf8_input_is_rejected() {
+        // 0xFF is never valid UTF-8.
+        let raw = CString::new(vec![0x75u8, 0x76, 0xFF, 0xFE]).unwrap();
+        let (status, message) = call(&raw);
+        assert_eq!(status, ZCASH_ERR_INVALID_UTF8);
+        assert_eq!(message, "ufvk is not valid UTF-8");
+    }
+
+    #[test]
+    fn null_ufvk_returns_null_arg_and_writes_nothing() {
+        let mut out: *mut c_char = std::ptr::null_mut();
+        let status = unsafe { zcash_orchard_address_from_ufvk(std::ptr::null(), &mut out) };
+        assert_eq!(status, ZCASH_ERR_NULL_ARG);
+        assert!(out.is_null(), "must not write *out on a null-arg error");
+    }
+
+    #[test]
+    fn null_out_pointer_is_rejected_rather_than_dereferenced() {
+        let ufvk = CString::new(UFVK0).unwrap();
+        let status =
+            unsafe { zcash_orchard_address_from_ufvk(ufvk.as_ptr(), std::ptr::null_mut()) };
+        assert_eq!(status, ZCASH_ERR_NULL_ARG);
+    }
+
+    #[test]
+
+    fn freeing_null_is_a_no_op() {
+        unsafe { zcash_string_free(std::ptr::null_mut()) };
+    }
+
+    /// Allocate and free repeatedly: a leak or double-free here surfaces under
+    /// the sanitizers this suite can be run through.
+    #[test]
+    fn repeated_calls_do_not_leak_or_double_free() {
+        let ufvk = CString::new(UFVK0).unwrap();
+        for _ in 0..200 {
+            let (status, value) = call(&ufvk);
+            assert_eq!(status, ZCASH_OK);
+            assert_eq!(value, EXPECTED0);
+        }
+    }
+
+    #[test]
+    fn forced_panic_returns_panic_status_and_process_survives() {
+        let ufvk = CString::new(UFVK0).unwrap();
+
+        test_hooks::set_call_panic(true);
+        let (status, message) = call(&ufvk);
+        test_hooks::set_call_panic(false);
+        assert_eq!(status, ZCASH_ERR_PANIC);
+        assert_eq!(message, "panic caught at FFI boundary");
+
+        assert_eq!(call(&ufvk), (ZCASH_OK, EXPECTED0.to_string()));
     }
 
     #[test]

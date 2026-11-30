@@ -16,7 +16,7 @@ The Android JVM cannot call a C ABI, so the same operations are also registered 
 
 ## Exports
 
-Each operation exists as a Node export, a C function (declared in `crates/zcash-ffi-mobile/include/zcash_ffi_mobile.h`) and a JNI method. `READ_PATH_EXPORTS` in `src/lib.rs` is the table; `tests/parity.rs` checks it.
+Each operation exists as a Node export, a C function (declared in `crates/zcash-ffi-mobile/include/zcash_ffi_mobile.h`) and a JNI method. `READ_PATH_EXPORTS` in `crates/zcash-ffi-mobile/src/lib.rs` is the table; `tests/parity.rs` checks it.
 
 | Node export              | C function                          | JNI method                         | Blocks        |
 | ------------------------ | ----------------------------------- | ---------------------------------- | ------------- |

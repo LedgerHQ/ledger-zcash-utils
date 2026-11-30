@@ -7,7 +7,7 @@
 //! library or an Android shared object, and `cargo test` can drive it directly.
 //! Android's JVM cannot call a C ABI, so a target-gated JNI module registers the
 //! same operations for Kotlin; both doorways call the shared functions in
-//! `read`, so they cannot drift.
+//! `core::read`, so they cannot drift.
 //!
 //! The write path (building and signing transactions) is not bound here.
 //!
@@ -53,17 +53,20 @@
 //!
 //! See `docs/ffi-mobile.md` for the full reference.
 
+mod core;
 pub mod dto;
-mod read;
+mod ffi;
 mod runtime;
 
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-pub use read::{
-    zcash_find_block_height, zcash_get_chain_tip, zcash_sync_cancel, zcash_sync_finish,
-    zcash_sync_free, zcash_sync_start, zcash_transaction_details, ZcashSyncHandle,
+pub use crate::core::read::ZcashSyncHandle;
+pub use ffi::c::{
+    zcash_find_block_height, zcash_get_chain_tip, zcash_orchard_address_from_ufvk,
+    zcash_string_free, zcash_sync_cancel, zcash_sync_finish, zcash_sync_free, zcash_sync_start,
+    zcash_transaction_details,
 };
 
 /// Call succeeded; `*out` holds the result.
@@ -203,39 +206,6 @@ pub(crate) unsafe fn ffi_call(
     }
 }
 
-/// Derive the Orchard-only unified address from an encoded UFVK.
-///
-/// This is the address the Ledger device displays and matches. It is **not** the
-/// multi-receiver unified address; see
-/// `zcash_crypto::keys::orchard_address_from_ufvk`. Non-blocking.
-///
-/// # Safety
-/// `ufvk` must be a valid NUL-terminated C string; `out` must be a writable
-/// pointer to a `*mut c_char`. On [`ZCASH_OK`] or any error except
-/// [`ZCASH_ERR_NULL_ARG`], `*out` is owned by the caller and must be released
-/// with [`zcash_string_free`].
-#[no_mangle]
-pub unsafe extern "C" fn zcash_orchard_address_from_ufvk(
-    ufvk: *const c_char,
-    out: *mut *mut c_char,
-) -> i32 {
-    if ufvk.is_null() || out.is_null() {
-        return ZCASH_ERR_NULL_ARG;
-    }
-    ffi_call(out, || read::orchard_address(read_c_str(ufvk, "ufvk")?))
-}
-
-/// Release a string returned through an out parameter. NULL is a no-op.
-///
-/// # Safety
-/// `s` must be null or a pointer this crate returned, not yet released.
-#[no_mangle]
-pub unsafe extern "C" fn zcash_string_free(s: *mut c_char) {
-    if !s.is_null() {
-        let _ = catch_unwind(AssertUnwindSafe(|| drop(CString::from_raw(s))));
-    }
-}
-
 /// Switches that make the guarded paths fail on purpose. Compiled for the
 /// crate's own unit tests only, so the shipped library carries no hook.
 #[cfg(test)]
@@ -269,133 +239,7 @@ pub(crate) mod test_hooks {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // Device-conformance vectors, copied from
-    // `crates/zcash-crypto/tests/get_orchard_address.rs`, which sources them from
-    // app-zcash `tests/standalone/test_pubkey_cmd.py`. Asserting them here means
-    // the FFI returns the same bytes the hardware displays, not merely whatever
-    // the Rust layer happens to produce.
-    const UFVK0: &str = "uview1zkk7f8hp2m5v09kq7h29vkgngwhhvgy2ey32cy5j0kp69g7ju2vqjvnue03u99z382rtkgvj3f8vtqdtxfxvgjytezgt39dqc0lyt2sj084jdq4md69snc3wxdcl8uah8sxw3rrt9pnxnfl3r4xnczapts7gr4l0cuell7dcjv36gkdcsl4axps827xt6fgmfl78zlhddec72tn2p0eqnpkuy7a08puhj97v0ahxuqlyzmyqtldqnc0p3696d9ww8x6mpd56mz6w32twryevru2rx34lf8dtqsp50gar";
-    const EXPECTED0: &str = "u1u2h4ce7e2cn3z4nzur95muq2dl4da9x8h8kdp2l80gm9nl9raj8zzpx79ycjnfvar4v5exea5pqr5y9qsnlp0cdunwf9yjjx5c4q7ar9";
-    const UFVK1: &str = "uview15lcx60j8zufp6qe5xveppqjjw3ukg5n90ln8uhgdxukp60tejk626763gffftfw4a2mjkxy4s9mpjdd6ckfkecz846jdvth57djchnpq7699v09g7eu9xnyyfeqtvm5jxhvpn6dxkzqq3726xwhxmn458a8hd2agvl30r2kz9cde8d8nd3e7akdkufuzp3hyule9v0w3a6qx5p5fx8qa3wvjcj9qg9ypnr56m672rsv9y8fqn20usqzhxmrnmm2jf7gnh8kdk68dyvej9jlsm522w24jvce0lcqpn3mf";
-    const EXPECTED1: &str = "u1n4d94z4l9zs0kxhhytwyktg3rsmr9u0eagt3kn78j9m3lmnuzswuwn63az5jzfwqmvrfn0g8s3rvvg0wr0pklnkejm6d69hv8u5g6w9e";
-
-    /// Drive the FFI exactly as a C caller would, and always free the result.
-    fn call(ufvk: &CStr) -> (i32, String) {
-        let mut out: *mut c_char = std::ptr::null_mut();
-        let status = unsafe { zcash_orchard_address_from_ufvk(ufvk.as_ptr(), &mut out) };
-        assert!(!out.is_null(), "a non-null-arg call must always write *out");
-        let value = unsafe { CStr::from_ptr(out) }
-            .to_str()
-            .expect("out is valid UTF-8")
-            .to_string();
-        unsafe { zcash_string_free(out) };
-        (status, value)
-    }
-
-    #[test]
-    fn account_0_matches_device_vector_through_ffi() {
-        let ufvk = CString::new(UFVK0).unwrap();
-        assert_eq!(call(&ufvk), (ZCASH_OK, EXPECTED0.to_string()));
-    }
-
-    #[test]
-    fn account_1_matches_device_vector_through_ffi() {
-        let ufvk = CString::new(UFVK1).unwrap();
-        assert_eq!(call(&ufvk), (ZCASH_OK, EXPECTED1.to_string()));
-    }
-
-    #[test]
-    fn malformed_ufvk_reports_engine_error_without_panicking() {
-        let ufvk = CString::new("uview1definitelynotavalidkey").unwrap();
-        let (status, message) = call(&ufvk);
-        assert_eq!(status, ZCASH_ERR_ENGINE);
-        assert!(!message.is_empty(), "an error must carry a message");
-    }
-
-    #[test]
-    fn empty_input_is_an_error_not_a_crash() {
-        let ufvk = CString::new("").unwrap();
-        let (status, _) = call(&ufvk);
-        assert_eq!(status, ZCASH_ERR_ENGINE);
-    }
-
-    /// A viewing key reveals the account's whole history. It must never travel
-    /// back inside an error string, where it would land in logs or crash reports.
-    #[test]
-    fn error_message_never_echoes_the_viewing_key() {
-        // Truncate a valid key so decoding fails on real key material.
-        let broken_str = &UFVK0[..UFVK0.len() - 10];
-        let broken = CString::new(broken_str).unwrap();
-        let (status, message) = call(&broken);
-        assert_eq!(status, ZCASH_ERR_ENGINE);
-        assert!(
-            !message.contains(broken_str),
-            "error message contains the whole viewing key: {message}"
-        );
-        for window in broken_str.as_bytes().windows(20) {
-            let window = std::str::from_utf8(window).unwrap();
-            assert!(
-                !message.contains(window),
-                "error message leaked viewing-key material: {message}"
-            );
-        }
-    }
-
-    #[test]
-    fn non_utf8_input_is_rejected() {
-        // 0xFF is never valid UTF-8.
-        let raw = CString::new(vec![0x75u8, 0x76, 0xFF, 0xFE]).unwrap();
-        let (status, message) = call(&raw);
-        assert_eq!(status, ZCASH_ERR_INVALID_UTF8);
-        assert_eq!(message, "ufvk is not valid UTF-8");
-    }
-
-    #[test]
-    fn null_ufvk_returns_null_arg_and_writes_nothing() {
-        let mut out: *mut c_char = std::ptr::null_mut();
-        let status = unsafe { zcash_orchard_address_from_ufvk(std::ptr::null(), &mut out) };
-        assert_eq!(status, ZCASH_ERR_NULL_ARG);
-        assert!(out.is_null(), "must not write *out on a null-arg error");
-    }
-
-    #[test]
-    fn null_out_pointer_is_rejected_rather_than_dereferenced() {
-        let ufvk = CString::new(UFVK0).unwrap();
-        let status =
-            unsafe { zcash_orchard_address_from_ufvk(ufvk.as_ptr(), std::ptr::null_mut()) };
-        assert_eq!(status, ZCASH_ERR_NULL_ARG);
-    }
-
-    #[test]
-    fn freeing_null_is_a_no_op() {
-        unsafe { zcash_string_free(std::ptr::null_mut()) };
-    }
-
-    /// Allocate and free repeatedly: a leak or double-free here surfaces under
-    /// the sanitizers this suite can be run through.
-    #[test]
-    fn repeated_calls_do_not_leak_or_double_free() {
-        let ufvk = CString::new(UFVK0).unwrap();
-        for _ in 0..200 {
-            let (status, value) = call(&ufvk);
-            assert_eq!(status, ZCASH_OK);
-            assert_eq!(value, EXPECTED0);
-        }
-    }
-
-    #[test]
-    fn forced_panic_returns_panic_status_and_process_survives() {
-        let ufvk = CString::new(UFVK0).unwrap();
-
-        test_hooks::set_call_panic(true);
-        let (status, message) = call(&ufvk);
-        test_hooks::set_call_panic(false);
-        assert_eq!(status, ZCASH_ERR_PANIC);
-        assert_eq!(message, "panic caught at FFI boundary");
-
-        assert_eq!(call(&ufvk), (ZCASH_OK, EXPECTED0.to_string()));
-    }
+    use std::ffi::CString;
 
     #[test]
     fn interior_nul_is_reported_and_out_is_still_written() {
