@@ -48,7 +48,7 @@ use jni::sys::{jint, jlong, JNI_ERR};
 use jni::{jni_str, native_method, Env, JNIVersion, JavaVM, NativeMethod};
 
 use crate::core::read;
-use crate::{guard, timestamp_from_java, Failure, ZCASH_ERR_NULL_ARG};
+use crate::{guard, timestamp_from_java, Failure, ZCASH_ERR_INVALID_UTF8, ZCASH_ERR_NULL_ARG};
 
 /// The Kotlin class these implementations back.
 ///
@@ -170,21 +170,53 @@ fn answer<'local>(
     respond(env, out_status, status, value)
 }
 
-/// A string argument copied out of the JVM. A null reference is reported by
-/// name; the content never appears in a message.
-fn argument(env: &mut Env, value: &JString, name: &str) -> Result<Result<String, Failure>, Error> {
-    if value.is_null() {
-        return Ok(Err((ZCASH_ERR_NULL_ARG, format!("{name} is null"))));
+/// The UTF-16 content of a non-null Java string, decoded strictly.
+///
+/// `JString::try_to_string` is not usable here: it decodes the JVM's modified
+/// UTF-8 and silently substitutes U+FFFD for what it cannot decode, so an
+/// unpaired surrogate would reach the engine as a different string instead of
+/// being refused. UTF-16 is the string's own representation, and
+/// `String::from_utf16` rejects exactly the unpaired surrogates.
+fn strict_string(env: &mut Env, value: &JString) -> Option<String> {
+    let raw = env.get_raw();
+    let string = value.as_raw();
+    // Safety: `raw` is this thread's live `JNIEnv`, `string` a non-null local
+    // reference, and `buf` is `len` elements long, which `GetStringRegion` fills.
+    let units = unsafe {
+        let len = ((**raw).v1_1.GetStringLength)(raw, string);
+        let mut buf = vec![0u16; usize::try_from(len).ok()?];
+        ((**raw).v1_2.GetStringRegion)(raw, string, 0, len, buf.as_mut_ptr());
+        buf
+    };
+    if env.exception_check() {
+        env.exception_clear();
+        return None;
     }
-    Ok(Ok(value.try_to_string(env)?))
+    String::from_utf16(&units).ok()
+}
+
+/// A string argument copied out of the JVM. A null reference is reported by
+/// name; the content never appears in a message. A string with no UTF-8 form (an
+/// unpaired surrogate) is `ZCASH_ERR_INVALID_UTF8`, as for the C ABI, so nothing
+/// is thrown to Kotlin.
+fn argument(env: &mut Env, value: &JString, name: &str) -> Result<String, Failure> {
+    if value.is_null() {
+        return Err((ZCASH_ERR_NULL_ARG, format!("{name} is null")));
+    }
+    strict_string(env, value)
+        .ok_or_else(|| (ZCASH_ERR_INVALID_UTF8, format!("{name} is not valid UTF-8")))
 }
 
 /// As [`argument`], where a null reference is allowed and means absent.
-fn optional_argument(env: &mut Env, value: &JString) -> Result<Option<String>, Error> {
+fn optional_argument(
+    env: &mut Env,
+    value: &JString,
+    name: &str,
+) -> Result<Option<String>, Failure> {
     if value.is_null() {
         return Ok(None);
     }
-    Ok(Some(value.try_to_string(env)?))
+    argument(env, value, name).map(Some)
 }
 
 /// Report a failed argument decode through the status array.
@@ -204,7 +236,7 @@ fn native_orchard_address_from_ufvk<'local>(
     ufvk: JString<'local>,
     out_status: JIntArray<'local>,
 ) -> Result<JString<'local>, Error> {
-    let ufvk = match argument(env, &ufvk, "ufvk")? {
+    let ufvk = match argument(env, &ufvk, "ufvk") {
         Ok(v) => v,
         Err(f) => return reject(env, &out_status, f),
     };
@@ -217,7 +249,7 @@ fn native_get_chain_tip<'local>(
     grpc_url: JString<'local>,
     out_status: JIntArray<'local>,
 ) -> Result<JString<'local>, Error> {
-    let url = match argument(env, &grpc_url, "grpc_url")? {
+    let url = match argument(env, &grpc_url, "grpc_url") {
         Ok(v) => v,
         Err(f) => return reject(env, &out_status, f),
     };
@@ -231,7 +263,7 @@ fn native_find_block_height<'local>(
     timestamp: jlong,
     out_status: JIntArray<'local>,
 ) -> Result<JString<'local>, Error> {
-    let url = match argument(env, &grpc_url, "grpc_url")? {
+    let url = match argument(env, &grpc_url, "grpc_url") {
         Ok(v) => v,
         Err(f) => return reject(env, &out_status, f),
     };
@@ -253,16 +285,22 @@ fn native_transaction_details<'local>(
     ufvk: JString<'local>,
     out_status: JIntArray<'local>,
 ) -> Result<JString<'local>, Error> {
-    let url = match argument(env, &grpc_url, "grpc_url")? {
+    let url = match argument(env, &grpc_url, "grpc_url") {
         Ok(v) => v,
         Err(f) => return reject(env, &out_status, f),
     };
-    let requests = match argument(env, &requests_json, "requests_json")? {
+    let requests = match argument(env, &requests_json, "requests_json") {
         Ok(v) => v,
         Err(f) => return reject(env, &out_status, f),
     };
-    let network = optional_argument(env, &network)?;
-    let ufvk = optional_argument(env, &ufvk)?;
+    let network = match optional_argument(env, &network, "network") {
+        Ok(v) => v,
+        Err(f) => return reject(env, &out_status, f),
+    };
+    let ufvk = match optional_argument(env, &ufvk, "ufvk") {
+        Ok(v) => v,
+        Err(f) => return reject(env, &out_status, f),
+    };
     answer(env, &out_status, || {
         read::transaction_details(&url, &requests, network.as_deref(), ufvk.as_deref())
     })
@@ -278,7 +316,7 @@ fn native_sync_start<'local>(
     out_status: JIntArray<'local>,
 ) -> Result<JString<'local>, Error> {
     out_handle.set_region(env, 0, &[0])?;
-    let params = match argument(env, &params_json, "params_json")? {
+    let params = match argument(env, &params_json, "params_json") {
         Ok(v) => v,
         Err(f) => return reject(env, &out_status, f),
     };

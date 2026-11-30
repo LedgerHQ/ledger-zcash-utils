@@ -220,7 +220,7 @@ pub(crate) fn timestamp_from_java(value: i64) -> Result<u32, Failure> {
 /// this, so a panic reads the same on iOS and on Android.
 pub(crate) fn guard(f: impl FnOnce() -> Result<String, Failure>) -> (i32, String) {
     let result = catch_unwind(AssertUnwindSafe(|| {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "jni-host-test"))]
         test_hooks::panic_if_forced();
         f()
     }));
@@ -244,8 +244,10 @@ pub(crate) unsafe fn ffi_call(
 }
 
 /// Switches that make the guarded paths fail on purpose. Compiled for the
-/// crate's own unit tests only, so the shipped library carries no hook.
-#[cfg(test)]
+/// crate's own unit tests and the `jni-host-test` feature (never enabled by a
+/// consumer), so the shipped library carries no hook.
+#[cfg(any(test, feature = "jni-host-test"))]
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) mod test_hooks {
     use std::cell::Cell;
 
@@ -271,6 +273,14 @@ pub(crate) mod test_hooks {
     pub(crate) fn task_panic_forced() -> bool {
         FORCE_TASK_PANIC.with(|c| c.get())
     }
+}
+
+/// Force the next guarded calls of this thread to panic, for the JVM host test.
+/// Test-only: it exists with the `jni-host-test` feature and in no shipped build.
+#[cfg(feature = "jni-host-test")]
+#[doc(hidden)]
+pub fn force_call_panic_for_host_test(on: bool) {
+    test_hooks::set_call_panic(on);
 }
 
 #[cfg(test)]

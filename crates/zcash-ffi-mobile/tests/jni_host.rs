@@ -8,7 +8,9 @@
 //! module (`tests/java`) then calls the eight registered methods, which call the
 //! real engine against the mock lightwalletd service of `tests/common`.
 //!
-//! A JVM can be created once per process, so every assertion is in one test.
+//! A JVM can be created once per process, so every assertion is in one test. It
+//! covers what only this doorway has: a Java string that cannot be decoded, a panic
+//! behind the JNI boundary, and queries answered while a scan runs.
 //!
 //! Needs `JAVA_HOME` (a JDK, for `javac` and `libjvm`). `ZCASH_SKIP_JVM_TEST=1`
 //! skips it locally; CI never sets it.
@@ -332,6 +334,84 @@ fn the_jni_wrappers_answer_from_a_real_jvm() {
         let (status, message) = finish(env, handle);
         assert_eq!((status, message.as_deref()), (ZCASH_ERR_CANCELLED, Some("sync was cancelled")));
         handle_call(env, jni_str!("nativeSyncFree"), handle);
+
+        // A Java string that cannot be decoded is reported like invalid UTF-8 on
+        // the C ABI: a status and a message, no exception, handle left at 0.
+        let lone = env
+            .call_static_method(
+                jni_str!("com/ledger/live/ZcashFfiModule"),
+                jni_str!("unpairedSurrogate"),
+                &jni_sig!("()Ljava/lang/String;"),
+                &[],
+            )?
+            .l()?;
+        let call_with = |env: &mut Env, name: &JNIStr, sig: &jni::signature::MethodSignature, strings: &[&JObject]| -> Reply {
+            let status = env.new_int_array(1).unwrap();
+            let mut values: Vec<JValue> = strings.iter().map(|s| JValue::Object(s)).collect();
+            values.push(JValue::Object(status.as_ref()));
+            let returned = env.call_method(&module, name, sig, &values).unwrap();
+            let value = text(env, returned);
+            (status_of(env, &status), value)
+        };
+        let good_url: JObject = env.new_string(&url)?.into();
+        let good_requests: JObject = env.new_string(&requests)?.into();
+        let (status, message) = call_with(env, jni_str!("nativeGetChainTip"), &sig, &[&lone]);
+        assert_eq!((status, message.as_deref()), (ZCASH_ERR_INVALID_UTF8, Some("grpc_url is not valid UTF-8")));
+        assert!(!env.exception_check(), "an undecodable grpc_url left an exception");
+        let (status, message) = call_with(env, jni_str!("nativeTransactionDetails"), &details, &[&good_url, &lone, &JObject::null(), &JObject::null()]);
+        assert_eq!((status, message.as_deref()), (ZCASH_ERR_INVALID_UTF8, Some("requests_json is not valid UTF-8")));
+        let (status, message) = call_with(env, jni_str!("nativeTransactionDetails"), &details, &[&good_url, &good_requests, &lone, &JObject::null()]);
+        assert_eq!((status, message.as_deref()), (ZCASH_ERR_INVALID_UTF8, Some("network is not valid UTF-8")));
+        assert!(!env.exception_check(), "an undecodable string left an exception");
+        let status = env.new_int_array(1)?;
+        let handle: JLongArray = env.new_long_array(1)?;
+        handle.set_region(env, 0, &[-7])?;
+        let returned = env.call_method(&module, jni_str!("nativeSyncStart"), &start_sig, &[JValue::Object(&lone), JValue::Object(handle.as_ref()), JValue::Object(status.as_ref())])?;
+        let message = text(env, returned);
+        let mut id = [-1];
+        handle.get_region(env, 0, &mut id)?;
+        assert_eq!((status_of(env, &status), id[0], message.as_deref()), (ZCASH_ERR_INVALID_UTF8, 0, Some("params_json is not valid UTF-8")));
+        assert!(!env.exception_check(), "an undecodable params_json left an exception");
+
+        // A panic behind the JNI boundary is a status, not an unwinding JVM, and
+        // the next call works.
+        force_call_panic_for_host_test(true);
+        let (status, message) = call(env, &module, jni_str!("nativeGetChainTip"), &sig, &[Some(&url)], &[]);
+        force_call_panic_for_host_test(false);
+        assert_eq!((status, message.as_deref()), (ZCASH_ERR_PANIC, Some("panic caught at FFI boundary")));
+        assert!(!env.exception_check(), "a panic left an exception");
+        let (status, value) = call(env, &module, jni_str!("nativeGetChainTip"), &sig, &[Some(&url)], &[]);
+        assert_eq!((status, value), (ZCASH_OK, Some(tip.to_string())));
+
+        // Queries are answered promptly, from another thread, while a scan runs.
+        let (status, scanning, _) = start(env, Some(&scan_params(&slow.url, SCAN_START, SCAN_START + 9_999)));
+        assert_eq!(status, ZCASH_OK);
+        let began = std::time::Instant::now();
+        let (queries, elapsed) = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    vm.attach_current_thread(|env| -> Result<_, Error> {
+                        let module = env.new_object(jni_str!("com/ledger/live/ZcashFfiModule"), jni_sig!("()V"), &[])?;
+                        let t = std::time::Instant::now();
+                        let a = call(env, &module, jni_str!("nativeGetChainTip"), &sig, &[Some(&url)], &[]);
+                        let b = call(env, &module, jni_str!("nativeOrchardAddressFromUfvk"), &sig, &[Some(UFVK0)], &[]);
+                        Ok(((a, b), t.elapsed()))
+                    })
+                    .unwrap()
+                })
+                .join()
+                .unwrap()
+        });
+        assert_eq!(queries.0, (ZCASH_OK, Some(tip.to_string())));
+        assert_eq!(queries.1 .0, ZCASH_OK);
+        assert!(elapsed < std::time::Duration::from_secs(2), "queries took {elapsed:?} during a scan");
+        // The 10,000-block scan at 50 ms per block is far from done: cancelling now
+        // is what ends it, so the queries really did run while it was scanning.
+        assert!(began.elapsed() < std::time::Duration::from_secs(5));
+        handle_call(env, jni_str!("nativeSyncCancel"), scanning);
+        let (status, message) = finish(env, scanning);
+        assert_eq!((status, message.as_deref()), (ZCASH_ERR_CANCELLED, Some("sync was cancelled")));
+        handle_call(env, jni_str!("nativeSyncFree"), scanning);
 
         assert!(!env.exception_check(), "a Java exception is pending");
         Ok(())

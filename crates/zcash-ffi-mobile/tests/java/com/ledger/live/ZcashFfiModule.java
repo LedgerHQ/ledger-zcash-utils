@@ -7,6 +7,11 @@ package com.ledger.live;
  * `external fun` declarations are.
  */
 public class ZcashFfiModule {
+    /** A string no UTF-8 encoding can represent: an unpaired high surrogate. */
+    public static String unpairedSurrogate() {
+        return "\uD800";
+    }
+
     public native String nativeOrchardAddressFromUfvk(String ufvk, int[] outStatus);
 
     public native String nativeGetChainTip(String grpcUrl, int[] outStatus);
