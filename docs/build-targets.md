@@ -18,6 +18,66 @@ The `.node` file is loaded by `index.js` which is the npm package entry point.
 
 ---
 
+## Mobile — the `mobile` profile, never `release`
+
+Both mobile targets build `zcash-ffi-mobile` (see [`ffi-mobile.md`](ffi-mobile.md)) with `--profile mobile`. Both scripts run in CI (jobs `Mobile (iOS)` and `Mobile (Android)`, only when the binding, the engine crates, the lockfile or the scripts change) and upload nothing: they are gates, and a developer builds locally to test.
+
+**This is not interchangeable with `--release`.** The `release` profile sets `lto = true`, under which rustc writes **LLVM bitcode** into the archive instead of native object code. Rust 1.97's LLVM 22 bitcode is unreadable by Xcode's toolchain: the `.a` exports no symbols and the iOS link fails with
+
+```
+Unknown attribute kind (105)
+(Producer: 'LLVM22.1.6-rust-1.97.1-stable' Reader: 'LLVM APPLE_1_2100.1.1.101_0')
+```
+
+`[profile.mobile]` in `Cargo.toml` inherits `release` and disables LTO for exactly this reason.
+
+Both scripts **fail** when a function declared in `crates/zcash-ffi-mobile/include/zcash_ffi_mobile.h` is not exported by a library they built (the header is the single list; the Android script also requires `JNI_OnLoad`). The Android script also fails on 16 KB misalignment.
+
+### iOS — XCFramework (`scripts/build-mobile-ios.sh`)
+
+**Prerequisites:** Rust toolchain (rustup) + Xcode (`xcodebuild`, `lipo`, `otool`)
+
+**Output:** `dist/ZcashFfiMobile.xcframework`
+
+- `ios-arm64` — device
+- `ios-arm64_x86_64-simulator` — simulator (fat: arm64 + x86_64)
+
+```bash
+./scripts/build-mobile-ios.sh
+```
+
+Headers (`zcash_ffi_mobile.h` + `module.modulemap`) are embedded in each slice, so the framework is consumable from C and from Swift (`import ZcashFfiMobile`).
+
+The script builds at `IPHONEOS_DEPLOYMENT_TARGET=16.4`, the app's minimum (ledger-live-mobile `ios/Podfile`), and fails if any object in a slice declares a newer minimum. Without the variable, the crypto crates' assembly objects (built by `cc`) take the SDK's default and the app's linker reports "built for newer iOS version". Set the variable to build for another minimum; the check follows it.
+
+Drop `x86_64-apple-ios` from `SIM_TARGETS` if nobody needs the Intel simulator.
+
+### Android — per-ABI shared libraries (`scripts/build-mobile-android.sh`)
+
+**Prerequisites:**
+
+- Rust toolchain (rustup)
+- `cargo install cargo-ndk --locked`
+- Android NDK r28 or newer via `$ANDROID_NDK_HOME` (or `$NDK_HOME`)
+
+**Output:** `dist/android/<abi>/libzcash_ffi_mobile.so` for `arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`
+
+```bash
+ANDROID_NDK_HOME=<path to the NDK> ./scripts/build-mobile-android.sh
+```
+
+Each library exports the C ABI and `JNI_OnLoad`, which registers the Kotlin methods of one class (`KOTLIN_CLASS` in `crates/zcash-ffi-mobile/src/ffi/jni.rs`). The JNI module is compiled only for Android, so this build, and the CI job that runs it, is what compiles it.
+
+ABIs and API level mirror ledger-live-mobile (`reactNativeArchitectures` in `android/gradle.properties`; `minSdkVersion = 25` in `android/build.gradle`). Keep them in sync, or the `.so` set will not match what Gradle packages.
+
+The script asserts **16 KB page alignment** on the 64-bit ABIs (every `LOAD` segment aligned to at least `0x4000`), which Android 15+ requires. NDK r28 and newer do this by default; the check fails the build when an older NDK is used. 32-bit ABIs are exempt.
+
+> ledger-live-mobile pins `ndkVersion = "28.0.12674087"`, and CI uses that version. A newer NDK is normally harmless, but if a link or runtime error ever points at `libc`/`libc++`, match the app's NDK version first.
+
+Library sizes are the product of the engine linked in (sync, TLS, tokio), not of the binding. Read them from the script output rather than from this page.
+
+---
+
 ## CLI — macOS universal (`scripts/build-cli-macos.sh`)
 
 **Prerequisites:**
