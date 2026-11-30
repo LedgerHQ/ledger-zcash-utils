@@ -307,9 +307,11 @@ fn a_renamed_jni_method_fails_the_comparison() {
 
 #[test]
 fn a_missing_jni_registration_fails_the_comparison() {
-    let removed = JNI_SOURCE.replace("    SYNC_FREE,\n];", "];");
+    // A Windows checkout may turn the source's line endings into CRLF.
+    let source = JNI_SOURCE.replace("\r\n", "\n");
+    let removed = source.replace("    SYNC_FREE,\n];", "];");
     assert_ne!(
-        removed, JNI_SOURCE,
+        removed, source,
         "the array layout changed; update this test"
     );
     assert!(!jni_problems(&removed).is_empty());
