@@ -12,13 +12,13 @@ Mobile libraries are built with the `mobile` profile, never `release`. The `rele
 cargo build --profile mobile -p zcash-ffi-mobile --target <ios-or-android-triple>
 ```
 
-The Android JVM cannot call a C ABI, so the same operations are also registered as JNI methods on one Kotlin class. The class path is a single constant in the Android module (`KOTLIN_CLASS`), and it is the only coupling between the library and an app package.
+The Android JVM cannot call a C ABI, so the same operations will also be registered as JNI methods on one Kotlin class. That JNI module is **not part of this change**: it arrives in the follow-up Android change, which will hold the Kotlin class path as a single constant (the only coupling between the library and an app package). Until then the `cdylib` exports the C ABI only.
 
 ## Exports
 
-Each operation exists as a Node export, a C function (declared in `crates/zcash-ffi-mobile/include/zcash_ffi_mobile.h`) and a JNI method. `READ_PATH_EXPORTS` in `crates/zcash-ffi-mobile/src/lib.rs` is the table; `tests/parity.rs` checks it.
+Each operation exists as a Node export and a C function (declared in `crates/zcash-ffi-mobile/include/zcash_ffi_mobile.h`). The JNI column is the **planned** Kotlin method name for the follow-up Android change: no JNI method is registered yet. `READ_PATH_EXPORTS` in `crates/zcash-ffi-mobile/src/lib.rs` is the table and records those names; `tests/parity.rs` checks the Node export and C function columns, and that a planned name is present.
 
-| Node export              | C function                          | JNI method                         | Blocks        |
+| Node export              | C function                          | Planned JNI method                 | Blocks        |
 | ------------------------ | ----------------------------------- | ---------------------------------- | ------------- |
 | `getChainTip`            | `zcash_get_chain_tip`               | `nativeGetChainTip`                | yes           |
 | `findBlockHeight`        | `zcash_find_block_height`           | `nativeFindBlockHeight`            | yes           |
@@ -59,9 +59,10 @@ Scalars cross as C strings and integers. Structured arguments and every structur
 ## Ownership
 
 - Strings returned through `out`, `out_error`: `zcash_string_free`. `NULL` is a no-op.
-- A scan handle: `zcash_sync_start` creates it, `zcash_sync_free` releases it. `zcash_sync_free` aborts a scan still running. `NULL` is a no-op for `cancel` and `free`.
-- `zcash_sync_finish` may be called once per handle; a second call returns `ZCASH_ERR_INVALID_ARG`.
-- `zcash_sync_free` must not run concurrently with `zcash_sync_finish` on the same handle.
+- A scan handle is an opaque `uint64_t`, never an address: `zcash_sync_start` issues it, `zcash_sync_free` releases it. `0` is never issued. A number is not reused within a process.
+- `zcash_sync_free` aborts a scan still running. A second free, and a free of `0` or of an unknown number, are no-ops.
+- `zcash_sync_finish` may be called once per handle; a second call, and a call with an unknown or freed handle, return `ZCASH_ERR_INVALID_ARG`.
+- Any call on any thread at any time is memory-safe, including `cancel`, `finish` and `free` on the same handle from different threads: the core looks the number up in a registry and works on a reference it holds, so a concurrent `free` cannot release memory a call is using. A `free` during a `finish` makes that `finish` return `ZCASH_ERR_CANCELLED`.
 
 ## Threading
 
@@ -71,6 +72,8 @@ All calls share one process-wide multi-thread tokio runtime, created on first us
 - Calls may be made from several threads at once.
 - A scan is a task on the shared runtime. It holds no lock, so chain queries and address derivation return while it runs.
 - If the runtime cannot start, every call returns `ZCASH_ERR_ENGINE`; it never panics.
+- Decryption parallelism is capped at **2 threads**, for battery and heat: when the runtime is first created the binding builds the Rayon global pool with two threads. The figure is to be revisited with measurements on a device. The pool is process-global, so the cap applies to any Rayon user in the same process, and it is left as it is if something built the pool before the first call.
+- A cancel stops a scan between blocks: the block being decrypted when it arrives finishes first (see below).
 
 ## Cancellation
 
@@ -94,4 +97,11 @@ A viewing key reveals an account's whole history. Messages built by this crate n
 
 - Unit tests sit beside the code (`cargo test -p zcash-ffi-mobile`): the two device vectors for the Orchard address, null, empty, non-UTF-8 and malformed input, forced panics, the DTO conversions.
 - `tests/read_path.rs` drives the C functions against a local mock of the lightwalletd service (`tests/common`): chain tip, block height, a bounded scan, mid-chunk cancellation, concurrent calls, transaction details and the privacy checks.
+- `cancel_racing_free_on_two_threads_is_memory_safe` in `tests/read_path.rs` races `zcash_sync_cancel` against `zcash_sync_free` on two threads, a thousand times. It is an optional local check under AddressSanitizer, which needs a nightly toolchain and is not run in CI:
+
+  ```bash
+  RUSTFLAGS="-Zsanitizer=address" cargo +nightly test -p zcash-ffi-mobile \
+    --target aarch64-apple-darwin --test read_path cancel_racing_free
+  ```
+
 - `tests/parity.rs` compares the binding with the committed `index.d.ts`: every Node export is classified, every read-path export has a counterpart, and the JSON shapes carry the interfaces' fields and optionality.

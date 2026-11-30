@@ -30,6 +30,26 @@ jobs:
       - name: Check markdown formatting
         run: pnpm format:check
 
+  # Host tests never compile the iOS and Android TLS-roots branch of zcash-sync
+  # (`tls_config`, `tls-webpki-roots`), so check-build it for an iOS target.
+  # `check` stops before linking, so no Xcode link step is needed. The Android
+  # target is not checked: ring's build script needs the NDK's clang.
+  mobile-check:
+    name: Check mobile target (aarch64-apple-ios-sim)
+    runs-on: macos-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios-sim
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check the engine and the mobile binding for iOS
+        run: cargo check -p zcash-sync -p zcash-ffi-mobile --target aarch64-apple-ios-sim
+
   build-test:
     name: Build & test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

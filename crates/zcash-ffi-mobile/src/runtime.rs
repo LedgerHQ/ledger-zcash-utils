@@ -12,11 +12,18 @@
 //! - **Few threads.** The CPU-heavy trial decryption leaves the async side
 //!   through `spawn_blocking` into Rayon (`zcash_sync::sync`), so the workers
 //!   only drive network I/O. The blocking pool is bounded at 4 to suit a handset.
+//! - **Decryption capped at two cores.** When the runtime is first created the
+//!   Rayon global pool is built with [`DECRYPT_THREADS`] threads, for battery and
+//!   heat; the figure is to be revisited with measurements on a device. The pool
+//!   is process-global, so the cap applies to every Rayon user in the same
+//!   process, and it is silently left alone if something already built the pool.
+//!   A cancel aborts the scan between blocks: the block being decrypted when it
+//!   arrives finishes first.
 //! - **Never panics on start-up.** A runtime that cannot be built is reported to
 //!   every caller as an engine error.
 //!
-//! [`block_on`] must not be called from a runtime thread. The C ABI and JNI are
-//! entered from foreign threads, so that cannot happen through them.
+//! [`block_on`] must not be called from a runtime thread. The C ABI (and the planned JNI
+//! doorway) is entered from foreign threads, so that cannot happen through it.
 
 use std::future::Future;
 use std::sync::OnceLock;
@@ -25,6 +32,18 @@ use tokio::runtime::{Builder, Runtime};
 use crate::{Failure, ZCASH_ERR_ENGINE};
 
 static RUNTIME: OnceLock<Result<Runtime, String>> = OnceLock::new();
+
+/// Threads of the Rayon global pool, which runs the trial decryption.
+pub(crate) const DECRYPT_THREADS: usize = 2;
+
+/// Cap the Rayon global pool. An error means the pool already exists, which is
+/// not a failure of ours, so it is ignored and nothing is logged.
+fn cap_decryption_threads() {
+    let _ = rayon::ThreadPoolBuilder::new()
+        .num_threads(DECRYPT_THREADS)
+        .thread_name(|i| format!("zcash-decrypt-{i}"))
+        .build_global();
+}
 
 fn build() -> Result<Runtime, String> {
     Builder::new_multi_thread()
@@ -38,12 +57,18 @@ fn build() -> Result<Runtime, String> {
 
 /// The shared runtime, built on first use.
 pub(crate) fn runtime() -> Result<&'static Runtime, Failure> {
-    RUNTIME.get_or_init(build).as_ref().map_err(|e| {
-        (
-            ZCASH_ERR_ENGINE,
-            format!("could not start the runtime: {e}"),
-        )
-    })
+    RUNTIME
+        .get_or_init(|| {
+            cap_decryption_threads();
+            build()
+        })
+        .as_ref()
+        .map_err(|e| {
+            (
+                ZCASH_ERR_ENGINE,
+                format!("could not start the runtime: {e}"),
+            )
+        })
 }
 
 /// Run a future to completion on the shared runtime, blocking the caller.

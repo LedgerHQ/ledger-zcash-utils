@@ -5,9 +5,9 @@
 //! host that supplies napi symbols at runtime, this crate exposes plain
 //! `extern "C"` functions with no host dependency, so it links into an iOS static
 //! library or an Android shared object, and `cargo test` can drive it directly.
-//! Android's JVM cannot call a C ABI, so a target-gated JNI module registers the
-//! same operations for Kotlin; both doorways call the shared functions in
-//! `core::read`, so they cannot drift.
+//! Android's JVM cannot call a C ABI, so a JNI doorway for Kotlin follows in a
+//! separate change. It will call the same shared functions in `core::read` as the
+//! C ABI does, so the two cannot drift. Only the C ABI exists today.
 //!
 //! The write path (building and signing transactions) is not bound here.
 //!
@@ -95,7 +95,9 @@ pub struct MobileExport {
     pub napi_name: &'static str,
     /// The C symbol declared in `include/zcash_ffi_mobile.h`.
     pub c_symbol: &'static str,
-    /// The method registered for Kotlin on Android.
+    /// The planned Kotlin method name for the Android JNI doorway. Nothing
+    /// registers it yet; it is recorded here so the follow-up cannot rename it
+    /// unnoticed.
     pub jni_method: &'static str,
 }
 

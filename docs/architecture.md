@@ -2,7 +2,7 @@
 
 ## Overview
 
-This repository is a Cargo workspace that provides Zcash cryptographic operations across multiple targets: Node.js/Electron (napi-rs), iOS and Android (C ABI and JNI), and a standalone CLI.
+This repository is a Cargo workspace that provides Zcash cryptographic operations across multiple targets: Node.js/Electron (napi-rs), iOS and Android (C ABI; JNI planned), and a standalone CLI.
 
 ## Crate dependency graph
 
@@ -12,7 +12,7 @@ zcash-crypto   (pure logic, no FFI, no network I/O)
     └── zcash-sync          (async sync engine — tonic + tokio)
             │
             ├── zcash-ffi-node   (Node.js/Electron — napi-rs cdylib)
-            ├── zcash-ffi-mobile (iOS/Android — C ABI + JNI, read path)
+            ├── zcash-ffi-mobile (iOS/Android — C ABI, read path; JNI planned)
             └── zcash-cli        (CLI binary — clap)
 ```
 

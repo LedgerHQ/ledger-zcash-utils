@@ -69,9 +69,9 @@ fn details(url: &str, requests: &str, network: Option<&str>, ufvk: Option<&str>)
     (status, take(out))
 }
 
-fn start(params: &Value) -> (i32, *mut ZcashSyncHandle, String) {
+fn start(params: &Value) -> (i32, ZcashSyncHandle, String) {
     let params = c(&params.to_string());
-    let mut handle = std::ptr::null_mut();
+    let mut handle: ZcashSyncHandle = 0;
     let mut err = std::ptr::null_mut();
     let status = unsafe { zcash_sync_start(params.as_ptr(), &mut handle, &mut err) };
     let message = if status == ZCASH_OK {
@@ -82,7 +82,7 @@ fn start(params: &Value) -> (i32, *mut ZcashSyncHandle, String) {
     (status, handle, message)
 }
 
-fn finish(handle: *mut ZcashSyncHandle) -> (i32, String) {
+fn finish(handle: ZcashSyncHandle) -> (i32, String) {
     let mut out = std::ptr::null_mut();
     let status = unsafe { zcash_sync_finish(handle, &mut out) };
     (status, take(out))
@@ -99,7 +99,7 @@ fn scan(params: &Value) -> (i32, String) {
     let (status, handle, message) = start(params);
     assert_eq!(status, ZCASH_OK, "start failed: {message}");
     let result = finish(handle);
-    unsafe { zcash_sync_free(handle) };
+    zcash_sync_free(handle);
     result
 }
 
@@ -250,7 +250,7 @@ fn a_second_finish_is_an_invalid_argument() {
     assert_eq!(status, ZCASH_OK);
     assert_eq!(finish(handle).0, ZCASH_OK);
     assert_eq!(finish(handle).0, ZCASH_ERR_INVALID_ARG);
-    unsafe { zcash_sync_free(handle) };
+    zcash_sync_free(handle);
 }
 
 #[test]
@@ -271,8 +271,8 @@ fn cancel_before_finish_returns_cancelled_quickly_and_releases_the_connection() 
     std::thread::sleep(Duration::from_millis(300));
     assert!(mock.open_connections() >= 1, "the scan should be connected");
 
-    unsafe { zcash_sync_cancel(handle) };
-    unsafe { zcash_sync_cancel(handle) };
+    zcash_sync_cancel(handle);
+    zcash_sync_cancel(handle);
     let began = Instant::now();
     let (status, message) = finish(handle);
     assert_eq!(status, ZCASH_ERR_CANCELLED);
@@ -283,7 +283,7 @@ fn cancel_before_finish_returns_cancelled_quickly_and_releases_the_connection() 
         began.elapsed()
     );
 
-    unsafe { zcash_sync_free(handle) };
+    zcash_sync_free(handle);
     assert!(
         mock.wait_until_idle(Duration::from_secs(2)),
         "connection still open"
@@ -303,7 +303,7 @@ fn freeing_a_running_scan_aborts_it_and_releases_the_connection() {
         SCAN_START + 9_999,
     ));
     std::thread::sleep(Duration::from_millis(300));
-    unsafe { zcash_sync_free(handle) };
+    zcash_sync_free(handle);
     assert!(
         mock.wait_until_idle(Duration::from_secs(2)),
         "connection still open"
@@ -323,8 +323,7 @@ fn other_calls_return_while_a_scan_is_in_flight() {
         SCAN_START,
         SCAN_START + 9_999,
     ));
-    let handle_addr = handle as usize;
-    let waiter = std::thread::spawn(move || finish(handle_addr as *mut ZcashSyncHandle));
+    let waiter = std::thread::spawn(move || finish(handle));
     std::thread::sleep(Duration::from_millis(300));
 
     let quick_url = quick.url.clone();
@@ -350,9 +349,348 @@ fn other_calls_return_while_a_scan_is_in_flight() {
     }
     assert!(!waiter.is_finished(), "the scan must still be in flight");
 
-    unsafe { zcash_sync_cancel(handle) };
+    zcash_sync_cancel(handle);
     assert_eq!(waiter.join().unwrap().0, ZCASH_ERR_CANCELLED);
-    unsafe { zcash_sync_free(handle) };
+    zcash_sync_free(handle);
+}
+
+// ─── handles are numbers, so misuse is harmless ───────────────────────────────
+
+#[test]
+fn a_freed_unknown_or_zero_handle_is_harmless() {
+    let mock = MockServer::start(MockConfig::default());
+    let (status, handle, _) = start(&scan_params(&mock.url, UFVK0, SCAN_START, SCAN_START + 2));
+    assert_eq!(status, ZCASH_OK);
+    assert_ne!(handle, 0);
+    zcash_sync_free(handle);
+
+    // After the free: cancel and free are no-ops, finish is an invalid argument.
+    zcash_sync_cancel(handle);
+    zcash_sync_free(handle);
+    zcash_sync_free(handle);
+    let (status, message) = finish(handle);
+    assert_eq!(status, ZCASH_ERR_INVALID_ARG);
+    assert!(message.contains("unknown or already freed"), "{message}");
+
+    // A number that was never issued, and the zero handle.
+    for never_issued in [0, u64::MAX, 0xdead_beef] {
+        zcash_sync_cancel(never_issued);
+        zcash_sync_free(never_issued);
+        assert_eq!(finish(never_issued).0, ZCASH_ERR_INVALID_ARG);
+    }
+}
+
+#[test]
+fn handle_numbers_are_never_reused() {
+    let mock = MockServer::start(MockConfig::default());
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..50 {
+        let (status, handle, _) = start(&scan_params(&mock.url, UFVK0, SCAN_START, SCAN_START));
+        assert_eq!(status, ZCASH_OK);
+        assert!(seen.insert(handle), "handle {handle} was issued twice");
+        zcash_sync_free(handle);
+    }
+}
+
+#[test]
+fn a_free_during_finish_ends_the_wait_as_cancelled() {
+    let mock = MockServer::start(MockConfig {
+        block_delay: Duration::from_millis(50),
+        ..MockConfig::default()
+    });
+    let (_, handle, _) = start(&scan_params(
+        &mock.url,
+        UFVK0,
+        SCAN_START,
+        SCAN_START + 9_999,
+    ));
+    let waiter = std::thread::spawn(move || finish(handle));
+    std::thread::sleep(Duration::from_millis(300));
+    zcash_sync_free(handle);
+    assert_eq!(waiter.join().unwrap().0, ZCASH_ERR_CANCELLED);
+}
+
+/// Two threads race `cancel` against `free` on the same handle, released
+/// together by a barrier on every iteration. With a pointer handle this is a
+/// use after free; with a number it is two harmless calls.
+#[test]
+fn cancel_racing_free_on_two_threads_is_memory_safe() {
+    use std::sync::{Arc, Barrier};
+
+    let mock = MockServer::start(MockConfig {
+        block_delay: Duration::from_millis(50),
+        ..MockConfig::default()
+    });
+    const ITERATIONS: usize = 1_000;
+    const CANCELS: usize = 20_000;
+    for _ in 0..ITERATIONS {
+        let (status, handle, _) = start(&scan_params(
+            &mock.url,
+            UFVK0,
+            SCAN_START,
+            SCAN_START + 9_999,
+        ));
+        assert_eq!(status, ZCASH_OK);
+        let barrier = Arc::new(Barrier::new(2));
+        let b = barrier.clone();
+        let canceller = std::thread::spawn(move || {
+            b.wait();
+            // Many cancels, so that the free lands among them.
+            for _ in 0..CANCELS {
+                zcash_sync_cancel(handle);
+            }
+        });
+        barrier.wait();
+        zcash_sync_free(handle);
+        canceller.join().unwrap();
+        assert_eq!(finish(handle).0, ZCASH_ERR_INVALID_ARG);
+    }
+    assert!(
+        mock.wait_until_idle(Duration::from_secs(5)),
+        "a scan kept its connection after the free"
+    );
+}
+
+// ─── a scan that finds something ──────────────────────────────────────────────
+
+const NOTE_VALUE: u64 = 1_234_567;
+const NOTE_MEMO: &str = "mobile scan test";
+/// Orchard commitment tree size the mock reports after the block.
+const TREE_SIZE_AFTER: u32 = 5_000;
+
+/// A recorded mainnet transaction whose first Orchard action is replaced by an
+/// output encrypted to the test viewing key, served in a compact block at
+/// `TX_HEIGHT`. The nullifiers, value commitments and signatures stay those of
+/// the recording: the read path decrypts and never verifies them.
+struct ScanFixture {
+    config: MockConfig,
+    txid: String,
+    tx_hex: String,
+    /// Nullifiers of the transaction's actions, hex, in action order.
+    action_nullifiers: Vec<String>,
+    /// The raw bytes of the address the output was sent to, hex.
+    recipient: String,
+}
+
+fn replace_once(haystack: &mut [u8], from: &[u8], to: &[u8]) {
+    assert_eq!(from.len(), to.len());
+    let at: Vec<usize> = (0..=haystack.len() - from.len())
+        .filter(|&i| &haystack[i..i + from.len()] == from)
+        .collect();
+    assert_eq!(at.len(), 1, "the field must occur exactly once in the tx");
+    haystack[at[0]..at[0] + from.len()].copy_from_slice(to);
+}
+
+fn scan_fixture() -> ScanFixture {
+    use orchard::keys::Scope;
+    use orchard::note::{ExtractedNoteCommitment, Note, NoteVersion, RandomSeed, Rho};
+    use orchard::note_encryption::{OrchardDomain, OrchardNoteEncryption, COMPACT_NOTE_SIZE};
+    use orchard::value::NoteValue;
+    use zcash_client_backend::proto::compact_formats::{
+        ChainMetadata, CompactOrchardAction, CompactTx,
+    };
+    use zcash_keys::keys::UnifiedFullViewingKey;
+    use zcash_note_encryption::Domain;
+    use zcash_primitives::transaction::Transaction;
+    use zcash_protocol::consensus::{BlockHeight, BranchId, Network};
+
+    let network = Network::MainNetwork;
+    let branch = BranchId::for_height(&network, BlockHeight::from(TX_HEIGHT));
+    let mut raw = hex::decode(TX_HEX.trim()).unwrap();
+    let recorded = Transaction::read(&raw[..], branch).unwrap();
+    let recorded_action = recorded
+        .orchard_bundle()
+        .expect("the recording has an Orchard bundle")
+        .actions()
+        .first()
+        .clone();
+
+    // The output, addressed to the test key. Its `rho` is the nullifier of the
+    // action that carries it, which is how the compact decryption rebuilds it.
+    let ufvk = UnifiedFullViewingKey::decode(&network, UFVK0).unwrap();
+    let recipient = ufvk.orchard().unwrap().address_at(0u32, Scope::External);
+    let nf = recorded_action.nullifier().to_bytes();
+    let rho = Rho::from_bytes(&nf).unwrap();
+    let rseed = RandomSeed::from_bytes([0x5a; 32], &rho).unwrap();
+    let recipient_hex = hex::encode(recipient.to_raw_address_bytes());
+    let note = Note::from_parts(
+        recipient,
+        NoteValue::from_raw(NOTE_VALUE),
+        rho,
+        rseed,
+        NoteVersion::V2,
+    )
+    .unwrap();
+    let mut memo = [0u8; 512];
+    memo[..NOTE_MEMO.len()].copy_from_slice(NOTE_MEMO.as_bytes());
+    let esk = OrchardDomain::derive_esk(&note).unwrap();
+    let encryption = OrchardNoteEncryption::new_with_esk(esk, None, note, memo);
+    let enc = encryption.encrypt_note_plaintext();
+    let epk = OrchardDomain::epk_bytes(encryption.epk());
+    let cmx = ExtractedNoteCommitment::from(note.commitment()).to_bytes();
+
+    let old = recorded_action.encrypted_note();
+    replace_once(&mut raw, &old.enc_ciphertext.0, &enc.0);
+    replace_once(&mut raw, &old.epk_bytes, &epk.0);
+    replace_once(&mut raw, &recorded_action.cmx().to_bytes(), &cmx);
+
+    let tx = Transaction::read(&raw[..], branch).unwrap();
+    let txid = tx.txid();
+    let actions = tx.orchard_bundle().unwrap().actions();
+    let compact_actions: Vec<CompactOrchardAction> = actions
+        .iter()
+        .map(|a| CompactOrchardAction {
+            nullifier: a.nullifier().to_bytes().to_vec(),
+            cmx: a.cmx().to_bytes().to_vec(),
+            ephemeral_key: a.encrypted_note().epk_bytes.to_vec(),
+            ciphertext: a.encrypted_note().enc_ciphertext.0[..COMPACT_NOTE_SIZE].to_vec(),
+        })
+        .collect();
+    let action_nullifiers = compact_actions
+        .iter()
+        .map(|a| hex::encode(&a.nullifier))
+        .collect();
+
+    let mut block = common::block(TX_HEIGHT as u64);
+    block.vtx = vec![CompactTx {
+        index: 1,
+        // The wire carries the txid in internal byte order.
+        txid: txid.as_ref().to_vec(),
+        actions: compact_actions,
+        ..Default::default()
+    }];
+    block.chain_metadata = Some(ChainMetadata {
+        orchard_commitment_tree_size: TREE_SIZE_AFTER,
+        ..Default::default()
+    });
+
+    let mut config = MockConfig::default();
+    config.blocks.insert(TX_HEIGHT as u64, block);
+    config.transactions.insert(txid.to_string(), raw.clone());
+    ScanFixture {
+        config,
+        txid: txid.to_string(),
+        tx_hex: hex::encode(&raw),
+        action_nullifiers,
+        recipient: recipient_hex,
+    }
+}
+
+fn shielded_scan(mock: &MockServer, known_nullifiers: &[String]) -> Value {
+    let start = TX_HEIGHT as u64 - 1;
+    let mut params = scan_params(&mock.url, UFVK0, start, TX_HEIGHT as u64 + 1);
+    params["knownNullifiers"] = json!(known_nullifiers);
+    let (status, text) = scan(&params);
+    assert_eq!(status, ZCASH_OK, "{text}");
+    serde_json::from_str(&text).unwrap()
+}
+
+#[test]
+fn a_scan_returns_the_transaction_that_pays_the_viewing_key() {
+    let fixture = scan_fixture();
+    let expected_fee = zcash_crypto::fee::transaction_fee(
+        &fixture.tx_hex,
+        TX_HEIGHT,
+        zcash_protocol::consensus::Network::MainNetwork,
+        &HashMap::new(),
+    )
+    .unwrap()
+    .expect("the recording is fully shielded, so its fee is known");
+    let mock = MockServer::start(fixture.config.clone());
+
+    let v = shielded_scan(&mock, &[]);
+    assert_eq!(v["stats"]["blocksScanned"], 3);
+    assert_eq!(v["stats"]["spentKnownNullifiers"], json!([]));
+    let transactions = v["transactions"].as_array().unwrap();
+    assert_eq!(transactions.len(), 1, "{v}");
+
+    let tx = &transactions[0];
+    assert_eq!(tx["txid"], fixture.txid.as_str());
+    assert_eq!(tx["hex"], fixture.tx_hex.as_str());
+    assert_eq!(tx["blockHeight"], TX_HEIGHT);
+    assert_eq!(tx["blockTime"], block_time(TX_HEIGHT as u64));
+    assert_eq!(tx["fee"].as_f64(), Some(expected_fee as f64));
+    // The recording also pays 100,000 zatoshis to a transparent output.
+    assert_eq!(tx["transparentOut"].as_f64(), Some(100_000.0));
+    assert_eq!(tx["hasTransparentInputs"], false);
+    assert_eq!(tx["saplingNotes"], json!([]));
+    assert_eq!(tx["ironwoodNotes"], json!([]));
+    let mut expected_hash = [0u8; 32];
+    expected_hash[..8].copy_from_slice(&(TX_HEIGHT as u64).to_le_bytes());
+    expected_hash.reverse();
+    assert_eq!(tx["blockHash"], hex::encode(expected_hash));
+
+    let notes = tx["orchardNotes"].as_array().unwrap();
+    assert_eq!(notes.len(), 1, "{tx}");
+    let note = &notes[0];
+    assert_eq!(note["amount"].as_f64(), Some(NOTE_VALUE as f64));
+    assert_eq!(note["transferType"], "incoming");
+    assert_eq!(note["memo"], NOTE_MEMO);
+    assert_eq!(note["pool"], "orchard");
+    assert_eq!(note["isSpent"], false);
+    // The note is the first action of the only transaction of the block, so its
+    // position is the tree size before the block, as a decimal string.
+    let actions_in_block = fixture.action_nullifiers.len() as u32;
+    assert_eq!(
+        note["position"],
+        (TREE_SIZE_AFTER - actions_in_block).to_string()
+    );
+    assert_eq!(note["rho"], fixture.action_nullifiers[0].as_str());
+    assert_eq!(note["recipient"], fixture.recipient.as_str());
+    for field in ["nullifier", "rseed", "cmx"] {
+        let text = note[field]
+            .as_str()
+            .unwrap_or_else(|| panic!("{field}: {note}"));
+        assert_eq!(text.len(), 64, "{field} is 32 bytes of hex");
+    }
+}
+
+#[test]
+fn a_known_nullifier_spent_in_the_range_is_reported_and_others_are_not() {
+    let fixture = scan_fixture();
+    let mock = MockServer::start(fixture.config.clone());
+    // An action of the block that spends this nullifier, a nullifier no action
+    // spends, and one that is not even well-formed hex.
+    let spent = fixture.action_nullifiers[1].clone();
+    let known = vec![spent.clone(), "11".repeat(32), "zz".into()];
+
+    let v = shielded_scan(&mock, &known);
+    assert_eq!(v["stats"]["spentKnownNullifiers"], json!([spent]), "{v}");
+    assert_eq!(v["transactions"].as_array().unwrap().len(), 1);
+
+    let none = shielded_scan(&mock, &["11".repeat(32)]);
+    assert_eq!(none["stats"]["spentKnownNullifiers"], json!([]));
+}
+
+#[test]
+fn orchard_only_scans_find_the_same_transaction() {
+    let fixture = scan_fixture();
+    let mock = MockServer::start(fixture.config.clone());
+    let mut params = scan_params(&mock.url, UFVK0, TX_HEIGHT as u64, TX_HEIGHT as u64);
+    params["orchardOnly"] = json!(true);
+    let (status, text) = scan(&params);
+    assert_eq!(status, ZCASH_OK, "{text}");
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["transactions"][0]["txid"], fixture.txid.as_str());
+}
+
+#[test]
+fn transaction_details_of_the_scanned_transaction_report_its_fee() {
+    let fixture = scan_fixture();
+    let expected_fee = zcash_crypto::fee::transaction_fee(
+        &fixture.tx_hex,
+        TX_HEIGHT,
+        zcash_protocol::consensus::Network::MainNetwork,
+        &HashMap::new(),
+    )
+    .unwrap()
+    .unwrap();
+    let mock = MockServer::start(fixture.config.clone());
+    let requests = json!([{"txid": fixture.txid, "height": TX_HEIGHT, "prevouts": []}]).to_string();
+    let (status, text) = details(&mock.url, &requests, Some("mainnet"), Some(UFVK0));
+    assert_eq!(status, ZCASH_OK, "{text}");
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v[0]["fee"], json!(expected_fee.to_string()));
 }
 
 // ─── transaction details ──────────────────────────────────────────────────────
@@ -420,7 +758,7 @@ fn transaction_details_input_errors() {
 fn null_arguments_return_null_arg_and_leave_out_untouched() {
     let s = c("x");
     let mut out: *mut c_char = std::ptr::null_mut();
-    let mut handle: *mut ZcashSyncHandle = std::ptr::null_mut();
+    let mut handle: ZcashSyncHandle = 0;
     unsafe {
         assert_eq!(
             zcash_get_chain_tip(std::ptr::null(), &mut out),
@@ -467,13 +805,13 @@ fn null_arguments_return_null_arg_and_leave_out_untouched() {
             ZCASH_ERR_NULL_ARG
         );
         assert_eq!(
-            zcash_sync_finish(std::ptr::null_mut(), &mut out),
+            zcash_sync_finish(1, std::ptr::null_mut()),
             ZCASH_ERR_NULL_ARG
         );
-        zcash_sync_cancel(std::ptr::null_mut());
-        zcash_sync_free(std::ptr::null_mut());
+        zcash_sync_cancel(0);
+        zcash_sync_free(0);
     }
-    assert!(out.is_null() && handle.is_null());
+    assert!(out.is_null() && handle == 0);
 }
 
 #[test]
@@ -481,7 +819,7 @@ fn non_utf8_arguments_are_rejected_by_every_export() {
     let bad = CString::new(vec![0x75u8, 0xFF, 0xFE]).unwrap();
     let ok = c("x");
     let mut out: *mut c_char = std::ptr::null_mut();
-    let mut handle: *mut ZcashSyncHandle = std::ptr::null_mut();
+    let mut handle: ZcashSyncHandle = 0;
     unsafe {
         assert_eq!(
             zcash_get_chain_tip(bad.as_ptr(), &mut out),
@@ -521,19 +859,19 @@ fn non_utf8_arguments_are_rejected_by_every_export() {
         );
         take(out);
     }
-    assert!(handle.is_null());
+    assert_eq!(handle, 0);
 }
 
 #[test]
 fn empty_and_malformed_json_arguments_are_invalid_arguments() {
     for text in ["", "{", "[]", "null", "{\"grpcUrl\":1}"] {
         let handle_params = c(text);
-        let mut handle: *mut ZcashSyncHandle = std::ptr::null_mut();
+        let mut handle: ZcashSyncHandle = 0;
         let mut err: *mut c_char = std::ptr::null_mut();
         let status = unsafe { zcash_sync_start(handle_params.as_ptr(), &mut handle, &mut err) };
         assert_eq!(status, ZCASH_ERR_INVALID_ARG, "input {text:?}");
         take(err);
-        assert!(handle.is_null());
+        assert_eq!(handle, 0);
     }
     assert_eq!(
         details("http://127.0.0.1:1", "", None, None).0,

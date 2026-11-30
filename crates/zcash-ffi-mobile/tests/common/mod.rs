@@ -45,6 +45,8 @@ pub struct MockConfig {
     pub range_error_after: Option<u64>,
     /// Raw transactions served by `GetTransaction`, keyed by display-order txid.
     pub transactions: HashMap<String, Vec<u8>>,
+    /// Blocks served in place of the empty block of that height.
+    pub blocks: HashMap<u64, CompactBlock>,
 }
 
 impl Default for MockConfig {
@@ -55,6 +57,7 @@ impl Default for MockConfig {
             fail_chain_tip: false,
             range_error_after: None,
             transactions: HashMap::new(),
+            blocks: HashMap::new(),
         }
     }
 }
@@ -245,7 +248,8 @@ impl tonic::server::ServerStreamingService<BlockRange> for BlockRangeSvc {
                 if !config.block_delay.is_zero() {
                     tokio::time::sleep(config.block_delay).await;
                 }
-                Some((Ok(block(height)), height + 1))
+                let served = config.blocks.get(&height).cloned();
+                Some((Ok(served.unwrap_or_else(|| block(height))), height + 1))
             }
         });
         std::future::ready(Ok(tonic::Response::new(
@@ -255,7 +259,7 @@ impl tonic::server::ServerStreamingService<BlockRange> for BlockRangeSvc {
 }
 
 /// A block with no transactions and no chain metadata.
-fn block(height: u64) -> CompactBlock {
+pub fn block(height: u64) -> CompactBlock {
     let mut hash = vec![0u8; 32];
     hash[..8].copy_from_slice(&height.to_le_bytes());
     CompactBlock {
@@ -298,7 +302,11 @@ impl tonic::codegen::Service<http::Request<tonic::body::Body>> for MockStreamer 
                     Ok(tonic::server::Grpc::new(codec).unary(svc, req).await)
                 }
                 "GetBlock" => {
-                    let svc = Unary(Arc::new(|id: BlockId| Ok(block(id.height))));
+                    let cfg = config.clone();
+                    let svc = Unary(Arc::new(move |id: BlockId| {
+                        let served = cfg.blocks.get(&id.height).cloned();
+                        Ok(served.unwrap_or_else(|| block(id.height)))
+                    }));
                     let codec = tonic_prost::ProstCodec::<CompactBlock, BlockId>::default();
                     Ok(tonic::server::Grpc::new(codec).unary(svc, req).await)
                 }

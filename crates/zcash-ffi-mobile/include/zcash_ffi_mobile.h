@@ -59,33 +59,40 @@ int zcash_find_block_height(const char *grpc_url, uint32_t timestamp, char **out
 int zcash_transaction_details(const char *grpc_url, const char *requests_json,
                               const char *network, const char *ufvk, char **out);
 
-/* A scan in progress. Opaque. */
-typedef struct ZcashSyncHandle ZcashSyncHandle;
+/* A scan in progress: an opaque number, never an address. 0 is never issued
+ * and means "no scan". A number is not reused within a process, so a stale one
+ * cannot reach another scan. Any value passed to cancel, finish or free is
+ * memory-safe, on any thread, at any time. */
+typedef uint64_t ZcashSyncHandle;
 
 /* Start scanning one chunk of blocks in the background. Non-blocking.
  *
  * params_json: a SyncParams object.
  * On ZCASH_OK, *out_handle is a new handle and *out_error is untouched.
  * On any other status except ZCASH_ERR_NULL_ARG, *out_error is a message the
- * caller frees with zcash_string_free(), and *out_handle is NULL. */
-int zcash_sync_start(const char *params_json, ZcashSyncHandle **out_handle,
+ * caller frees with zcash_string_free(), and *out_handle is 0. */
+int zcash_sync_start(const char *params_json, ZcashSyncHandle *out_handle,
                      char **out_error);
 
-/* Ask the scan to stop. Non-blocking, idempotent, safe from any thread.
- * NULL is a no-op. The result is collected with zcash_sync_finish(), which then
- * returns ZCASH_ERR_CANCELLED. */
-void zcash_sync_cancel(ZcashSyncHandle *handle);
+/* Ask the scan to stop. Non-blocking, idempotent, safe from any thread. An
+ * unknown or freed handle is a no-op. The result is collected with
+ * zcash_sync_finish(), which then returns ZCASH_ERR_CANCELLED. */
+void zcash_sync_cancel(ZcashSyncHandle handle);
 
 /* Wait for the scan to end or to be cancelled. BLOCKING.
  *
  * *out on ZCASH_OK is {"transactions":[ShieldedTransaction...],"stats":SyncStats}.
  * A cancelled scan returns ZCASH_ERR_CANCELLED and no partial result.
- * Call it once per handle: a second call returns ZCASH_ERR_INVALID_ARG. */
-int zcash_sync_finish(ZcashSyncHandle *handle, char **out);
+ * Call it once per handle: a second call, and a call with an unknown or freed
+ * handle, return ZCASH_ERR_INVALID_ARG. A zcash_sync_free() from another thread
+ * while it waits makes it return ZCASH_ERR_CANCELLED. */
+int zcash_sync_finish(ZcashSyncHandle handle, char **out);
 
-/* Abort the scan if it is still running, then release the handle. NULL is a
- * no-op. Do not call it while zcash_sync_finish() runs on the same handle. */
-void zcash_sync_free(ZcashSyncHandle *handle);
+/* Abort the scan if it is still running, then release the handle. Safe from any
+ * thread at any time, including during zcash_sync_cancel() or
+ * zcash_sync_finish() on the same handle. 0, an unknown handle and a second
+ * free are no-ops. */
+void zcash_sync_free(ZcashSyncHandle handle);
 
 /* Release a string returned through an out parameter. NULL is a no-op. */
 void zcash_string_free(char *s);

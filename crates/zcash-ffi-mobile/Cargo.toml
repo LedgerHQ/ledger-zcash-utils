@@ -2,7 +2,7 @@
 name = "zcash-ffi-mobile"
 version = "0.1.0"
 edition = "2021"
-description = "iOS (C ABI) and Android (JNI) binding of the Zcash read path: chain queries, block scanning and transaction details"
+description = "iOS (C ABI) binding of the Zcash read path: chain queries, block scanning and transaction details"
 license.workspace = true
 
 [lib]
@@ -26,12 +26,8 @@ tokio        = { workspace = true }
 serde        = { workspace = true }
 serde_json   = { workspace = true }
 anyhow       = { workspace = true }
-
-# Android only. The JVM cannot call the C ABI, so `jni` provides the types for the
-# JNI-shaped entry points. Target-gated so no other platform, and no host test
-# build, links it.
-[target.'cfg(target_os = "android")'.dependencies]
-jni = { workspace = true }
+# Caps the decryption pool (see runtime.rs); the version zcash-crypto already uses.
+rayon        = { workspace = true }
 
 [dev-dependencies]
 # TcpListener for the mock gRPC endpoint.
@@ -43,3 +39,9 @@ futures              = { workspace = true }
 # Proto message types served by the mock endpoint.
 zcash_client_backend = { workspace = true, features = ["lightwalletd-tonic"] }
 zcash_protocol       = { workspace = true }
+# Build an Orchard output encrypted to the test viewing key and splice it into a
+# recorded transaction, so a scan returns a transaction without network access.
+orchard               = { workspace = true }
+zcash_keys            = { workspace = true }
+zcash_note_encryption = { workspace = true }
+zcash_primitives      = { workspace = true }

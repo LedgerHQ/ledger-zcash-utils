@@ -18,7 +18,7 @@ See [`docs/build-targets.md`](docs/build-targets.md) for prerequisites and detai
 zcash-crypto     Pure cryptographic logic (key derivation, trial/full decryption)
 zcash-sync       Async sync engine (lightwalletd / Zaino)
 zcash-ffi-node   Node.js / Electron native addon (napi-rs)
-zcash-ffi-mobile iOS / Android binding of the read path (C ABI + JNI)
+zcash-ffi-mobile iOS / Android binding of the read path (C ABI; JNI planned)
 zcash-cli        CLI binary (ledger-zcash-cli)
 ```
 

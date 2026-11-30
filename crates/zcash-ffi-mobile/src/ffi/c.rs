@@ -112,9 +112,9 @@ pub unsafe extern "C" fn zcash_transaction_details(
 
 /// Start scanning one chunk of blocks in the background. Non-blocking.
 ///
-/// On [`ZCASH_OK`], `*out_handle` is a new handle. On any other status except
-/// [`ZCASH_ERR_NULL_ARG`], `*out_handle` is null and `*out_error` is a message
-/// the caller releases with `zcash_string_free`.
+/// On [`ZCASH_OK`], `*out_handle` is a new handle: an opaque non-zero number. On
+/// any other status except [`ZCASH_ERR_NULL_ARG`], `*out_handle` is 0 and
+/// `*out_error` is a message the caller releases with `zcash_string_free`.
 ///
 /// # Safety
 /// `params_json` must be a NUL-terminated C string; `out_handle` and `out_error`
@@ -122,13 +122,13 @@ pub unsafe extern "C" fn zcash_transaction_details(
 #[no_mangle]
 pub unsafe extern "C" fn zcash_sync_start(
     params_json: *const c_char,
-    out_handle: *mut *mut ZcashSyncHandle,
+    out_handle: *mut ZcashSyncHandle,
     out_error: *mut *mut c_char,
 ) -> i32 {
     if params_json.is_null() || out_handle.is_null() || out_error.is_null() {
         return ZCASH_ERR_NULL_ARG;
     }
-    *out_handle = std::ptr::null_mut();
+    *out_handle = 0;
 
     let result = catch_unwind(AssertUnwindSafe(|| {
         #[cfg(test)]
@@ -137,7 +137,7 @@ pub unsafe extern "C" fn zcash_sync_start(
     }));
     match result {
         Ok(Ok(handle)) => {
-            *out_handle = Box::into_raw(handle);
+            *out_handle = handle;
             ZCASH_OK
         }
         Ok(Err((code, message))) => write_out(out_error, message, code),
@@ -149,53 +149,39 @@ pub unsafe extern "C" fn zcash_sync_start(
     }
 }
 
-/// Ask the scan to stop. Non-blocking, idempotent, callable from any thread.
-/// NULL is a no-op.
-///
-/// # Safety
-/// `handle` must be null or a live handle from [`zcash_sync_start`].
+/// Ask the scan to stop. Non-blocking, idempotent, callable from any thread at
+/// any time. 0, an unknown id and a freed id are no-ops.
 #[no_mangle]
-pub unsafe extern "C" fn zcash_sync_cancel(handle: *mut ZcashSyncHandle) {
-    if let Some(handle) = handle.as_ref() {
-        let _ = catch_unwind(AssertUnwindSafe(|| handle.abort.abort()));
-    }
+pub extern "C" fn zcash_sync_cancel(handle: ZcashSyncHandle) {
+    let _ = catch_unwind(AssertUnwindSafe(|| read::sync_cancel(handle)));
 }
 
 /// Wait for the scan to end or to be cancelled. Blocking. `*out` on success is
 /// `{"transactions":[...],"stats":{...}}`; a cancelled scan returns
-/// [`ZCASH_ERR_CANCELLED`](crate::ZCASH_ERR_CANCELLED) and nothing partial. A second call on the same handle
-/// returns [`ZCASH_ERR_INVALID_ARG`](crate::ZCASH_ERR_INVALID_ARG).
+/// [`ZCASH_ERR_CANCELLED`](crate::ZCASH_ERR_CANCELLED) and nothing partial. A
+/// second call on the same handle, and a call with an unknown or freed handle,
+/// return [`ZCASH_ERR_INVALID_ARG`](crate::ZCASH_ERR_INVALID_ARG). A
+/// [`zcash_sync_free`] from another thread while this waits ends the wait with
+/// [`ZCASH_ERR_CANCELLED`](crate::ZCASH_ERR_CANCELLED).
 ///
 /// # Safety
-/// `handle` must be a live handle and `out` a writable pointer. Ownership of
-/// `*out` as in [`zcash_get_chain_tip`].
+/// `out` must be a writable pointer. Ownership of `*out` as in
+/// [`zcash_get_chain_tip`]. The handle needs no care: any value is memory-safe.
 #[no_mangle]
-pub unsafe extern "C" fn zcash_sync_finish(
-    handle: *mut ZcashSyncHandle,
-    out: *mut *mut c_char,
-) -> i32 {
-    if handle.is_null() || out.is_null() {
+pub unsafe extern "C" fn zcash_sync_finish(handle: ZcashSyncHandle, out: *mut *mut c_char) -> i32 {
+    if out.is_null() {
         return ZCASH_ERR_NULL_ARG;
     }
-    let handle = &*handle;
     ffi_call(out, || read::sync_finish(handle))
 }
 
-/// Abort the scan if it is still running, then release the handle. NULL is a
-/// no-op.
-///
-/// # Safety
-/// `handle` must be null or a live handle not yet freed, and must not be in use
-/// by a concurrent [`zcash_sync_finish`].
+/// Abort the scan if it is still running, then release the handle. Callable from
+/// any thread at any time, also while another thread is in [`zcash_sync_cancel`]
+/// or [`zcash_sync_finish`] on the same handle. 0, an unknown id and a second
+/// free are no-ops.
 #[no_mangle]
-pub unsafe extern "C" fn zcash_sync_free(handle: *mut ZcashSyncHandle) {
-    if !handle.is_null() {
-        let _ = catch_unwind(AssertUnwindSafe(|| {
-            let handle = Box::from_raw(handle);
-            handle.abort.abort();
-            drop(handle);
-        }));
-    }
+pub extern "C" fn zcash_sync_free(handle: ZcashSyncHandle) {
+    let _ = catch_unwind(AssertUnwindSafe(|| read::sync_free(handle)));
 }
 
 #[cfg(test)]
@@ -215,9 +201,9 @@ mod tests {
         s
     }
 
-    fn start(json: &str) -> (i32, *mut ZcashSyncHandle, String) {
+    fn start(json: &str) -> (i32, ZcashSyncHandle, String) {
         let json = CString::new(json).unwrap();
-        let mut handle: *mut ZcashSyncHandle = std::ptr::dangling_mut();
+        let mut handle: ZcashSyncHandle = u64::MAX;
         let mut err: *mut c_char = std::ptr::null_mut();
         let status = unsafe { zcash_sync_start(json.as_ptr(), &mut handle, &mut err) };
         let message = if err.is_null() {
@@ -228,7 +214,7 @@ mod tests {
         (status, handle, message)
     }
 
-    fn finish(handle: *mut ZcashSyncHandle) -> (i32, String) {
+    fn finish(handle: ZcashSyncHandle) -> (i32, String) {
         let mut out: *mut c_char = std::ptr::null_mut();
         let status = unsafe { zcash_sync_finish(handle, &mut out) };
         (status, take(out))
@@ -244,7 +230,7 @@ mod tests {
         let (status, message) = finish(handle);
         assert_eq!(status, ZCASH_ERR_PANIC);
         assert_eq!(message, "the scan task panicked");
-        unsafe { zcash_sync_free(handle) };
+        zcash_sync_free(handle);
     }
 
     #[test]
@@ -253,7 +239,7 @@ mod tests {
         let (status, handle, message) = start(PARAMS_NO_KEY);
         test_hooks::set_call_panic(false);
         assert_eq!(status, ZCASH_ERR_PANIC);
-        assert!(handle.is_null());
+        assert_eq!(handle, 0);
         assert_eq!(message, "panic caught at FFI boundary");
     }
 
@@ -266,7 +252,7 @@ mod tests {
         assert_eq!(status, ZCASH_ERR_ENGINE);
         assert!(!message.is_empty());
         assert!(!message.contains("viewingKey"));
-        unsafe { zcash_sync_free(handle) };
+        zcash_sync_free(handle);
     }
 
     #[test]
@@ -276,7 +262,7 @@ mod tests {
         let (status, message) = finish(handle);
         assert_eq!(status, ZCASH_ERR_INVALID_ARG);
         assert_eq!(message, "the scan was already finished");
-        unsafe { zcash_sync_free(handle) };
+        zcash_sync_free(handle);
     }
 
     #[test]
@@ -286,7 +272,7 @@ mod tests {
             r#"{{"grpcUrl":"u","viewingKey":"{secret}","startHeight":"x"}}"#
         ));
         assert_eq!(status, ZCASH_ERR_INVALID_ARG);
-        assert!(handle.is_null(), "*out_handle must be reset on failure");
+        assert_eq!(handle, 0, "*out_handle must be reset on failure");
         assert!(!message.contains(secret) && !message.contains("secretmaterial"));
         assert_eq!(message, "params_json is not valid: wrong shape");
     }
@@ -420,10 +406,8 @@ mod tests {
     }
 
     #[test]
-    fn cancel_and_free_accept_null() {
-        unsafe {
-            zcash_sync_cancel(std::ptr::null_mut());
-            zcash_sync_free(std::ptr::null_mut());
-        }
+    fn cancel_and_free_accept_the_zero_handle() {
+        zcash_sync_cancel(0);
+        zcash_sync_free(0);
     }
 }

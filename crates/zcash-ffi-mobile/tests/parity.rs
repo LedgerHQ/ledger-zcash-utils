@@ -2,9 +2,10 @@
 //!
 //! `index.d.ts` is the committed napi output. A new Node export fails
 //! `every_node_export_is_classified` until someone says whether the mobile
-//! binding mirrors it; a mirrored export must have a C symbol and a JNI method;
-//! and the JSON shapes must carry the fields, and the optionality, of the
-//! TypeScript interfaces.
+//! binding mirrors it; a mirrored export must have a C symbol and a planned JNI
+//! name; and the JSON shapes must carry the fields, the optionality and the value
+//! types (number, string, boolean, array and nested interface) of the TypeScript
+//! interfaces.
 //!
 //! Moving an export from `WRITE_PATH_PENDING` into the mobile table, and adding
 //! its interfaces to the shape lists, is all the write path needs here.
@@ -149,7 +150,10 @@ fn every_read_path_export_has_a_counterpart() {
             "{} is missing from include/zcash_ffi_mobile.h",
             entry.c_symbol
         );
-        assert!(!entry.jni_method.is_empty(), "{name} has no JNI method");
+        assert!(
+            !entry.jni_method.is_empty(),
+            "{name} has no planned JNI method name"
+        );
     }
     for entry in READ_PATH_EXPORTS {
         assert!(
@@ -233,7 +237,61 @@ fn transaction(full: bool) -> ShieldedTransaction {
     }
 }
 
+/// Checks `value` against the TypeScript type `ty`: `string`, `number`, `boolean`,
+/// `Array<T>` (each element against `T`) or the name of another interface of
+/// `index.d.ts` (an object, checked field by field).
+fn check_type(ty: &str, value: &Value, at: &str) -> Result<(), String> {
+    let mismatch = |want: &str| Err(format!("{at}: declared {want}, serialised as {value}"));
+    match ty {
+        "string" if value.is_string() => Ok(()),
+        "string" => mismatch("string"),
+        "number" if value.is_number() => Ok(()),
+        "number" => mismatch("number"),
+        "boolean" if value.is_boolean() => Ok(()),
+        "boolean" => mismatch("boolean"),
+        t if t.starts_with("Array<") && t.ends_with('>') => {
+            let element = &t["Array<".len()..t.len() - 1];
+            let Some(items) = value.as_array() else {
+                return mismatch(t);
+            };
+            items
+                .iter()
+                .enumerate()
+                .try_for_each(|(i, item)| check_type(element, item, &format!("{at}[{i}]")))
+        }
+        interface if interface.starts_with(|c: char| c.is_ascii_uppercase()) => {
+            check_value_types(interface, value, at)
+        }
+        other => panic!("{at}: unsupported TypeScript type {other}"),
+    }
+}
+
+/// Checks every serialised field of `value` against its declared type in
+/// `export interface <name>`. An optional field may be absent or null.
+fn check_value_types(name: &str, value: &Value, at: &str) -> Result<(), String> {
+    let Some(object) = value.as_object() else {
+        return Err(format!("{at}: declared {name}, serialised as {value}"));
+    };
+    for (field, optional, ty) in interface_fields(name) {
+        let path = format!("{at}.{field}");
+        match object.get(&field) {
+            None | Some(Value::Null) if optional => {}
+            None | Some(Value::Null) => return Err(format!("{path}: required field is missing")),
+            Some(v) => check_type(&ty, v, &path)?,
+        }
+    }
+    Ok(())
+}
+
+fn assert_types(name: &str, value: &Value) {
+    if let Err(e) = check_value_types(name, value, name) {
+        panic!("{e}");
+    }
+}
+
 fn assert_shape(name: &str, full: Value, empty: Value) {
+    assert_types(name, &full);
+    assert_types(name, &empty);
     assert_eq!(
         key_set(&full),
         all_fields(name),
@@ -261,7 +319,7 @@ fn output_shapes_carry_the_node_fields_and_optionality() {
     let stats = || SyncStats {
         blocks_scanned: 1,
         elapsed_ms: 1.0,
-        spent_known_nullifiers: vec![],
+        spent_known_nullifiers: vec!["ab".into()],
     };
     assert_shape(
         "SyncStats",
@@ -271,7 +329,7 @@ fn output_shapes_carry_the_node_fields_and_optionality() {
     let details = |fee: Option<&str>| TransactionDetailsResult {
         txid: "t".into(),
         fee: fee.map(str::to_string),
-        payees: vec![],
+        payees: vec!["u1x".into()],
     };
     assert_shape(
         "TransactionDetailsResult",
@@ -289,12 +347,63 @@ fn nested_notes_in_a_transaction_follow_the_note_shape() {
 }
 
 #[test]
+fn the_type_check_rejects_a_value_of_the_wrong_type() {
+    let tx = serde_json::to_value(transaction(true)).unwrap();
+    assert_eq!(check_value_types("ShieldedTransaction", &tx, "tx"), Ok(()));
+
+    let mutate = |f: &dyn Fn(&mut Value)| {
+        let mut v = tx.clone();
+        f(&mut v);
+        check_value_types("ShieldedTransaction", &v, "tx")
+    };
+    // A number that became a string, and a string that became a number.
+    let err = mutate(&|v| v["blockHeight"] = json!("1")).unwrap_err();
+    assert!(
+        err.contains("tx.blockHeight") && err.contains("number"),
+        "{err}"
+    );
+    assert!(mutate(&|v| v["txid"] = json!(1)).is_err());
+    assert!(mutate(&|v| v["hasTransparentInputs"] = json!("false")).is_err());
+    // A nested note field and an array element of the wrong type.
+    let err = mutate(&|v| v["orchardNotes"][0]["amount"] = json!("1")).unwrap_err();
+    assert!(err.contains("tx.orchardNotes[0].amount"), "{err}");
+    assert!(mutate(&|v| v["saplingNotes"] = json!({})).is_err());
+    assert!(mutate(&|v| v["ironwoodNotes"] = json!([1])).is_err());
+    // A required field that is missing or null.
+    assert!(mutate(&|v| {
+        v.as_object_mut().unwrap().remove("fee");
+    })
+    .is_err());
+    assert!(mutate(&|v| v["fee"] = Value::Null).is_err());
+    // An optional field may be null or absent, but not mistyped.
+    assert!(mutate(&|v| v["orchardNotes"][0]["rho"] = Value::Null).is_ok());
+    assert!(mutate(&|v| v["orchardNotes"][0]["rho"] = json!(7)).is_err());
+
+    let stats = json!({"blocksScanned": 1, "elapsedMs": "1", "spentKnownNullifiers": []});
+    assert!(check_value_types("SyncStats", &stats, "stats").is_err());
+    let stats = json!({"blocksScanned": 1, "elapsedMs": 1, "spentKnownNullifiers": [1]});
+    assert!(check_value_types("SyncStats", &stats, "stats").is_err());
+}
+
+#[test]
 fn scan_amounts_are_numbers_and_positions_are_strings() {
     let v = serde_json::to_value(note(true)).unwrap();
     assert!(v["amount"].is_number());
     assert!(v["position"].is_string());
     let v = serde_json::to_value(transaction(true)).unwrap();
     assert!(v["fee"].is_number() && v["transparentOut"].is_number());
+    // The decimal-string encodings of the README's "Value encoding".
+    let v = serde_json::to_value(TransactionDetailsResult {
+        txid: "t".into(),
+        fee: Some("12345".into()),
+        payees: vec![],
+    })
+    .unwrap();
+    assert!(v["fee"]
+        .as_str()
+        .unwrap()
+        .bytes()
+        .all(|b| b.is_ascii_digit()));
 }
 
 // ─── input shapes ─────────────────────────────────────────────────────────────

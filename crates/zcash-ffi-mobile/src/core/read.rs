@@ -3,13 +3,15 @@
 //! The functions here take Rust types and return `Result<String, Failure>` (the
 //! string is the JSON result). They hold no C pointer: the doorways in
 //! [`crate::ffi`] check pointers, decode arguments and call them, so the C ABI
-//! and JNI answer identically.
+//! and the planned JNI doorway answer identically.
 //!
 //! Error messages follow one rule: an engine error is passed through verbatim
 //! (`e.to_string()`, as the Node binding does), and a message this crate writes
 //! names a parameter, never its value.
 
-use std::sync::Mutex;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use tokio::task::{AbortHandle, JoinHandle};
 use zcash_sync::sync as engine;
@@ -94,21 +96,44 @@ pub(crate) fn transaction_details(
     to_json(&results)
 }
 
-// ─── scan handle ──────────────────────────────────────────────────────────────
+// ─── scan handles ─────────────────────────────────────────────────────────────
 
 type ScanTask = JoinHandle<anyhow::Result<engine::SyncResult>>;
+
+/// What a foreign caller holds to refer to a scan: an opaque number, never an
+/// address. `0` is never issued and means "no scan". Ids are not reused within a
+/// process, so a stale id can only miss, never reach another scan.
+pub type ZcashSyncHandle = u64;
 
 /// A scan running on the shared runtime.
 ///
 /// `abort` cancels without a lock. `join` is taken once, by `finish`, and the
 /// lock is released before the wait, so a scan being waited on blocks no other
 /// call and `cancel` can reach it meanwhile.
-pub struct ZcashSyncHandle {
-    pub(crate) abort: AbortHandle,
+struct ScanState {
+    abort: AbortHandle,
     join: Mutex<Option<ScanTask>>,
 }
 
-pub(crate) fn sync_start(params_json: &str) -> Result<Box<ZcashSyncHandle>, Failure> {
+/// Every scan that has been started and not yet freed. A call clones the `Arc`
+/// out under the lock and works on the clone, so a concurrent `free` removes the
+/// entry without invalidating a call already in progress: the state is dropped
+/// when the last clone is. The lock is never held across an await or a join.
+static SCANS: OnceLock<Mutex<HashMap<ZcashSyncHandle, Arc<ScanState>>>> = OnceLock::new();
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+fn scans() -> MutexGuard<'static, HashMap<ZcashSyncHandle, Arc<ScanState>>> {
+    SCANS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn lookup(id: ZcashSyncHandle) -> Option<Arc<ScanState>> {
+    scans().get(&id).cloned()
+}
+
+pub(crate) fn sync_start(params_json: &str) -> Result<ZcashSyncHandle, Failure> {
     let params: SyncParams =
         serde_json::from_str(params_json).map_err(|e| invalid_json("params_json", &e))?;
     let params: engine::SyncParams = params.into();
@@ -124,14 +149,39 @@ pub(crate) fn sync_start(params_json: &str) -> Result<Box<ZcashSyncHandle>, Fail
         engine::run_sync(params).await
     });
 
-    Ok(Box::new(ZcashSyncHandle {
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    let state = Arc::new(ScanState {
         abort: task.abort_handle(),
         join: Mutex::new(Some(task)),
-    }))
+    });
+    scans().insert(id, state);
+    Ok(id)
 }
 
-pub(crate) fn sync_finish(handle: &ZcashSyncHandle) -> Result<String, Failure> {
-    let task = handle
+/// Ask the scan to stop. An unknown or freed id is a no-op.
+pub(crate) fn sync_cancel(id: ZcashSyncHandle) {
+    if let Some(state) = lookup(id) {
+        state.abort.abort();
+    }
+}
+
+/// Abort the scan if it is still running and forget it. An unknown or freed id
+/// is a no-op. A `finish` already waiting on it returns the cancelled status.
+pub(crate) fn sync_free(id: ZcashSyncHandle) {
+    let removed = scans().remove(&id);
+    if let Some(state) = removed {
+        state.abort.abort();
+    }
+}
+
+pub(crate) fn sync_finish(id: ZcashSyncHandle) -> Result<String, Failure> {
+    let Some(state) = lookup(id) else {
+        return Err((
+            ZCASH_ERR_INVALID_ARG,
+            "the scan handle is unknown or already freed".to_string(),
+        ));
+    };
+    let task = state
         .join
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())

@@ -4,4 +4,4 @@
 //! functions, so every platform answers identically.
 
 pub(crate) mod c;
-// The Android JNI module is declared here.
+// The Android JNI module will be declared here by the follow-up change.
