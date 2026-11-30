@@ -5,9 +5,10 @@
 //! host that supplies napi symbols at runtime, this crate exposes plain
 //! `extern "C"` functions with no host dependency, so it links into an iOS static
 //! library or an Android shared object, and `cargo test` can drive it directly.
-//! Android's JVM cannot call a C ABI, so a JNI doorway for Kotlin follows in a
-//! separate change. It will call the same shared functions in `core::read` as the
-//! C ABI does, so the two cannot drift. Only the C ABI exists today.
+//! Android's JVM cannot call a C ABI, so Android also gets a JNI doorway for
+//! Kotlin (`ffi::jni`, compiled for `target_os = "android"`, and on the host only under the test-only `jni-host-test` feature). It calls the
+//! same shared functions in `core::read` as the C ABI does, so the two cannot
+//! drift.
 //!
 //! The write path (building and signing transactions) is not bound here.
 //!
@@ -95,11 +96,21 @@ pub struct MobileExport {
     pub napi_name: &'static str,
     /// The C symbol declared in `include/zcash_ffi_mobile.h`.
     pub c_symbol: &'static str,
-    /// The planned Kotlin method name for the Android JNI doorway. Nothing
-    /// registers it yet; it is recorded here so the follow-up cannot rename it
-    /// unnoticed.
+    /// The Kotlin method name registered by the Android JNI doorway.
     pub jni_method: &'static str,
+    /// Its Kotlin-side signature, `(arguments) -> result`, with `int[]` for the
+    /// status array. `tests/parity.rs` compares it with the registration in
+    /// `ffi/jni.rs`.
+    pub jni_signature: &'static str,
 }
+
+/// The JNI methods that have no Node export of their own: the other half of
+/// the scan handle API (see the `zcash_sync_*` support symbols of the header).
+pub const JNI_SUPPORT_METHODS: &[(&str, &str)] = &[
+    ("nativeSyncCancel", "(long) -> void"),
+    ("nativeSyncFinish", "(long, int[]) -> String"),
+    ("nativeSyncFree", "(long) -> void"),
+];
 
 /// The read-path exports of the Node binding that this crate mirrors.
 ///
@@ -110,26 +121,31 @@ pub const READ_PATH_EXPORTS: &[MobileExport] = &[
         napi_name: "getChainTip",
         c_symbol: "zcash_get_chain_tip",
         jni_method: "nativeGetChainTip",
+        jni_signature: "(String, int[]) -> String",
     },
     MobileExport {
         napi_name: "findBlockHeight",
         c_symbol: "zcash_find_block_height",
         jni_method: "nativeFindBlockHeight",
+        jni_signature: "(String, long, int[]) -> String",
     },
     MobileExport {
         napi_name: "startSync",
         c_symbol: "zcash_sync_start",
         jni_method: "nativeSyncStart",
+        jni_signature: "(String, long[], int[]) -> String",
     },
     MobileExport {
         napi_name: "orchardAddressFromUfvk",
         c_symbol: "zcash_orchard_address_from_ufvk",
         jni_method: "nativeOrchardAddressFromUfvk",
+        jni_signature: "(String, int[]) -> String",
     },
     MobileExport {
         napi_name: "transactionDetails",
         c_symbol: "zcash_transaction_details",
         jni_method: "nativeTransactionDetails",
+        jni_signature: "(String, String, String, String, int[]) -> String",
     },
 ];
 
@@ -181,10 +197,41 @@ pub(crate) unsafe fn read_opt_c_str<'a>(
     }
 }
 
-/// Run `f` behind `catch_unwind` and write its outcome to `*out`.
+/// A Unix timestamp received from Java, narrowed to the engine's `u32`.
 ///
-/// `Ok(string)` -> [`ZCASH_OK`]; `Err((code, message))` -> that code with the
-/// message; a panic -> [`ZCASH_ERR_PANIC`].
+/// Java has no unsigned types, and a signed 32-bit `int` overflows on
+/// 2038-01-19, so the JNI doorway takes a 64-bit `long`. Anything outside
+/// `0..=u32::MAX` (which reaches 2106, the limit of the engine and of the C ABI's
+/// `uint32_t`) is rejected rather than wrapped.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn timestamp_from_java(value: i64) -> Result<u32, Failure> {
+    u32::try_from(value).map_err(|_| {
+        (
+            ZCASH_ERR_INVALID_ARG,
+            "timestamp is out of range".to_string(),
+        )
+    })
+}
+
+/// Run `f` behind `catch_unwind` and reduce its outcome to a status and a message.
+///
+/// `Ok(string)` -> [`ZCASH_OK`] and the string; `Err((code, message))` -> that
+/// code and message; a panic -> [`ZCASH_ERR_PANIC`]. Both doorways report through
+/// this, so a panic reads the same on iOS and on Android.
+pub(crate) fn guard(f: impl FnOnce() -> Result<String, Failure>) -> (i32, String) {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        #[cfg(test)]
+        test_hooks::panic_if_forced();
+        f()
+    }));
+    match result {
+        Ok(Ok(value)) => (ZCASH_OK, value),
+        Ok(Err((code, message))) => (code, message),
+        Err(_) => (ZCASH_ERR_PANIC, "panic caught at FFI boundary".to_string()),
+    }
+}
+
+/// [`guard`], then write the outcome to `*out`.
 ///
 /// # Safety
 /// `out` must be non-null and writable.
@@ -192,20 +239,8 @@ pub(crate) unsafe fn ffi_call(
     out: *mut *mut c_char,
     f: impl FnOnce() -> Result<String, Failure>,
 ) -> i32 {
-    let result = catch_unwind(AssertUnwindSafe(|| {
-        #[cfg(test)]
-        test_hooks::panic_if_forced();
-        f()
-    }));
-    match result {
-        Ok(Ok(value)) => write_out(out, value, ZCASH_OK),
-        Ok(Err((code, message))) => write_out(out, message, code),
-        Err(_) => write_out(
-            out,
-            "panic caught at FFI boundary".to_string(),
-            ZCASH_ERR_PANIC,
-        ),
-    }
+    let (status, message) = guard(f);
+    write_out(out, message, status)
 }
 
 /// Switches that make the guarded paths fail on purpose. Compiled for the
@@ -282,5 +317,22 @@ mod tests {
         c.dedup();
         assert_eq!(napi.len(), READ_PATH_EXPORTS.len());
         assert_eq!(c.len(), READ_PATH_EXPORTS.len());
+    }
+
+    #[test]
+    fn java_timestamps_after_2038_are_accepted() {
+        // 2038-01-19T03:14:08Z, one second past the largest signed 32-bit value.
+        assert_eq!(timestamp_from_java(2_147_483_648), Ok(2_147_483_648));
+        assert_eq!(timestamp_from_java(0), Ok(0));
+        assert_eq!(timestamp_from_java(u32::MAX as i64), Ok(u32::MAX));
+    }
+
+    #[test]
+    fn java_timestamps_outside_u32_are_rejected() {
+        for value in [-1, i64::MIN, u32::MAX as i64 + 1, i64::MAX] {
+            let (code, message) = timestamp_from_java(value).unwrap_err();
+            assert_eq!(code, ZCASH_ERR_INVALID_ARG);
+            assert_eq!(message, "timestamp is out of range");
+        }
     }
 }
