@@ -30,6 +30,26 @@ jobs:
       - name: Check markdown formatting
         run: pnpm format:check
 
+  # Host tests never compile the iOS and Android TLS-roots branch of zcash-sync
+  # (`tls_config`, `tls-webpki-roots`), so check-build it for an iOS target.
+  # `check` stops before linking, so no Xcode link step is needed. The Android
+  # target is not checked: ring's build script needs the NDK's clang.
+  mobile-check:
+    name: Check mobile target (aarch64-apple-ios-sim)
+    runs-on: macos-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios-sim
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check the engine and the mobile binding for iOS
+        run: cargo check -p zcash-sync -p zcash-ffi-mobile --target aarch64-apple-ios-sim
+
   build-test:
     name: Build & test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -55,9 +75,10 @@ jobs:
       - name: Install dependencies
         run: pnpm install
 
-      # The addon must prove on every core, while the zcash-crypto crate on its
-      # own stays single-threaded. Workspace builds unify the feature, so no
-      # test would notice either wiring breaking; resolve each package alone.
+      # The addon must prove on every core, while the zcash-crypto crate and the
+      # mobile binding on their own stay single-threaded. Workspace builds unify
+      # the feature, so no test would notice any of the three wirings breaking;
+      # resolve each package alone.
       - name: Check the multicore feature wiring
         if: matrix.os == 'ubuntu-latest'
         shell: bash
@@ -69,6 +90,10 @@ jobs:
           fi
           if cargo tree -p zcash-crypto -e features -i halo2_proofs | grep -q 'feature "multicore"'; then
             echo "::error::zcash-crypto enables multicore by default"
+            exit 1
+          fi
+          if cargo tree -p zcash-ffi-mobile -e features -i halo2_proofs | grep -q 'feature "multicore"'; then
+            echo "::error::zcash-ffi-mobile enables multicore; docs/ffi-mobile.md records it as off"
             exit 1
           fi
 
