@@ -3,6 +3,10 @@ name: Build & Test
 on:
   pull_request:
 
+# Every job only checks out and reads the repository.
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -30,12 +34,40 @@ jobs:
       - name: Check markdown formatting
         run: pnpm format:check
 
-  # Host tests never compile the iOS and Android TLS-roots branch of zcash-sync
-  # (`tls_config`, `tls-webpki-roots`), so check-build it for an iOS target.
-  # `check` stops before linking, so no Xcode link step is needed. The Android
-  # target is not checked: ring's build script needs the NDK's clang.
-  mobile-check:
-    name: Check mobile target (aarch64-apple-ios-sim)
+  # GitHub cannot filter a single job by path, so one cheap job decides whether
+  # the two mobile builds below are needed. A skipped job counts as passed for a
+  # required check. The list is what the builds read: the binding, the engine
+  # crates it links, the lockfile and manifest, the two scripts and this file.
+  mobile-changes:
+    name: Mobile changes
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.diff.outputs.build }}
+
+    steps:
+      # A pull request is checked out as a merge commit whose first parent is the
+      # current tip of the base branch.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - id: diff
+        run: |
+          if git diff --name-only HEAD^1 HEAD | grep -qE '^(crates/(zcash-ffi-mobile|zcash-sync|zcash-crypto)/|scripts/build-mobile-.*\.sh$|Cargo\.(toml|lock)$|\.github/workflows/build-test\.yml$)'; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  # Host tests never compile the iOS and Android branches (the bundled TLS roots
+  # of zcash-sync, the JNI module), so build the real artifacts. The script builds
+  # both iOS slices and the XCFramework, then fails when a function declared in
+  # the header is not exported, or when an object declares an iOS newer than the
+  # app's minimum (16.4). Nothing is uploaded: this job is a gate.
+  mobile-ios:
+    name: Mobile (iOS)
+    needs: mobile-changes
+    if: needs.mobile-changes.outputs.build == 'true'
     runs-on: macos-latest
 
     steps:
@@ -43,12 +75,73 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-ios-sim
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Check the engine and the mobile binding for iOS
-        run: cargo check -p zcash-sync -p zcash-ffi-mobile --target aarch64-apple-ios-sim
+      - name: Build the XCFramework and check it
+        run: ./scripts/build-mobile-ios.sh
+
+  # Builds the four Android ABIs, which compiles the JNI module and the Android
+  # TLS branch of zcash-sync, then fails when a header function or `JNI_OnLoad` is
+  # not exported, or a 64-bit library is not aligned for 16 KB pages. The NDK is
+  # pinned to the version ledger-live-mobile builds with. Nothing is uploaded.
+  mobile-android:
+    name: Mobile (Android)
+    needs: mobile-changes
+    if: needs.mobile-changes.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    env:
+      NDK_VERSION: 28.0.12674087
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android,i686-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install the pinned NDK
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --licenses > /dev/null || true
+          "$sdkmanager" --install "ndk;$NDK_VERSION"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Build the four ABIs and check them
+        run: ./scripts/build-mobile-android.sh
+
+  # Runs the real JNI wrappers from a JVM on the host (feature `jni-host-test`),
+  # which the Android build cannot do. Java is installed explicitly rather than
+  # taken from the runner image, so the JDK does not move under the test.
+  mobile-jni-host:
+    name: Mobile (JNI on host)
+    needs: mobile-changes
+    if: needs.mobile-changes.outputs.build == 'true'
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        id: java
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run the JNI wrappers in a JVM
+        env:
+          JAVA_HOME: ${{ steps.java.outputs.path }}
+        run: cargo test -p zcash-ffi-mobile --features jni-host-test --test jni_host
 
   build-test:
     name: Build & test (${{ matrix.os }})

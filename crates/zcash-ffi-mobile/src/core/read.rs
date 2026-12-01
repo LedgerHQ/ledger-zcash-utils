@@ -3,7 +3,7 @@
 //! The functions here take Rust types and return `Result<String, Failure>` (the
 //! string is the JSON result). They hold no C pointer: the doorways in
 //! [`crate::ffi`] check pointers, decode arguments and call them, so the C ABI
-//! and the planned JNI doorway answer identically.
+//! and the JNI doorway answer identically.
 //!
 //! Error messages follow one rule: an engine error is passed through verbatim
 //! (`e.to_string()`, as the Node binding does), and a message this crate writes

@@ -56,6 +56,8 @@ tonic = { version = "0.14", features = ["codegen", "transport", "tls-native-root
 # FFI
 napi         = { version = "2.16", features = ["async"] }
 napi-derive  = "2.16"
+# Android-only JNI binding of zcash-ffi-mobile (0.22 line).
+jni          = "0.22"
 
 # Key derivation
 bip39     = "2"

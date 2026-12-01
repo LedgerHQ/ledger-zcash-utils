@@ -2,10 +2,11 @@
 //!
 //! `index.d.ts` is the committed napi output. A new Node export fails
 //! `every_node_export_is_classified` until someone says whether the mobile
-//! binding mirrors it; a mirrored export must have a C symbol and a planned JNI
-//! name; and the JSON shapes must carry the fields, the optionality and the value
-//! types (number, string, boolean, array and nested interface) of the TypeScript
-//! interfaces.
+//! binding mirrors it; a mirrored export must have a C symbol; the JNI methods
+//! registered in `src/ffi/jni.rs` (names and signatures) must be exactly the ones
+//! the tables of `lib.rs` list; and the JSON shapes must carry the fields, the
+//! optionality and the value types (number, string, boolean, array and nested
+//! interface) of the TypeScript interfaces.
 //!
 //! Moving an export from `WRITE_PATH_PENDING` into the mobile table, and adding
 //! its interfaces to the shape lists, is all the write path needs here.
@@ -14,10 +15,13 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 use zcash_ffi_mobile::dto::*;
-use zcash_ffi_mobile::READ_PATH_EXPORTS;
+use zcash_ffi_mobile::{JNI_SUPPORT_METHODS, READ_PATH_EXPORTS};
 
 const INDEX_D_TS: &str = include_str!("../../../index.d.ts");
 const HEADER: &str = include_str!("../include/zcash_ffi_mobile.h");
+/// The Android doorway. It is compiled for Android only, so a host test reads
+/// its source.
+const JNI_SOURCE: &str = include_str!("../src/ffi/jni.rs");
 
 const READ_PATH: &[&str] = &[
     "getChainTip",
@@ -152,7 +156,7 @@ fn every_read_path_export_has_a_counterpart() {
         );
         assert!(
             !entry.jni_method.is_empty(),
-            "{name} has no planned JNI method name"
+            "{name} has no JNI method name"
         );
     }
     for entry in READ_PATH_EXPORTS {
@@ -162,6 +166,173 @@ fn every_read_path_export_has_a_counterpart() {
             entry.napi_name
         );
     }
+}
+
+// ─── the JNI registration ─────────────────────────────────────────────────────
+
+/// What `ffi/jni.rs` registers: `(Kotlin name, Kotlin signature)` per
+/// `native_method!` block, plus the constants listed in the registration array.
+struct JniRegistration {
+    methods: BTreeSet<(String, String)>,
+    declared_consts: BTreeSet<String>,
+    registered_consts: BTreeSet<String>,
+}
+
+fn kotlin_type(rust: &str) -> String {
+    match rust.trim() {
+        "JString" => "String".into(),
+        "jint" => "int".into(),
+        "jlong" => "long".into(),
+        "[jint]" => "int[]".into(),
+        "[jlong]" => "long[]".into(),
+        "void" => "void".into(),
+        other => panic!("unmapped JNI type `{other}` in ffi/jni.rs"),
+    }
+}
+
+fn lower_camel(snake: &str) -> String {
+    let mut out = String::new();
+    let mut upper = false;
+    for c in snake.chars() {
+        match c {
+            '_' => upper = true,
+            c if upper => {
+                out.extend(c.to_uppercase());
+                upper = false;
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn parse_jni_source(source: &str) -> JniRegistration {
+    let mut methods = BTreeSet::new();
+    let mut declared_consts = BTreeSet::new();
+    for (at, _) in source.match_indices("native_method! {") {
+        let block = &source[at..];
+        let block = &block[..block.find("\n};").expect("unterminated native_method!")];
+        let before = &source[..at];
+        let decl = before.rfind("const ").expect("const before native_method!");
+        let const_name = before[decl + 6..].split(':').next().unwrap().trim();
+        declared_consts.insert(const_name.to_string());
+
+        let after_fn = &block[block.find("fn ").expect("fn in native_method!") + 3..];
+        let name = after_fn.split('(').next().unwrap().trim();
+        let args_start = after_fn.find('(').unwrap() + 1;
+        let args_end = after_fn.rfind(')').expect("closing parenthesis");
+        let args: Vec<String> = after_fn[args_start..args_end]
+            .split(',')
+            .map(str::trim)
+            .filter(|a| !a.is_empty())
+            .map(|a| kotlin_type(a.split_once(':').expect("name: type").1))
+            .collect();
+        let ret = after_fn[args_end + 1..]
+            .trim()
+            .trim_end_matches(',')
+            .trim()
+            .strip_prefix("->")
+            .expect("return type")
+            .to_string();
+        methods.insert((
+            lower_camel(name),
+            format!("({}) -> {}", args.join(", "), kotlin_type(&ret)),
+        ));
+    }
+
+    let list_at = source
+        .find("const METHODS:")
+        .expect("the METHODS registration array");
+    let list = &source[list_at..];
+    let list = &list[list.find("= [").expect("array literal") + 3..];
+    let list = &list[..list.find("];").expect("end of array")];
+    let registered_consts = list
+        .split(',')
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+        .map(String::from)
+        .collect();
+
+    JniRegistration {
+        methods,
+        declared_consts,
+        registered_consts,
+    }
+}
+
+/// Everything wrong between the source and the tables of `lib.rs`.
+fn jni_problems(source: &str) -> Vec<String> {
+    let found = parse_jni_source(source);
+    let expected: BTreeSet<(String, String)> = READ_PATH_EXPORTS
+        .iter()
+        .map(|e| (e.jni_method.to_string(), e.jni_signature.to_string()))
+        .chain(
+            JNI_SUPPORT_METHODS
+                .iter()
+                .map(|(n, s)| (n.to_string(), s.to_string())),
+        )
+        .collect();
+    let mut problems = Vec::new();
+    for m in expected.difference(&found.methods) {
+        problems.push(format!("missing or different in ffi/jni.rs: {m:?}"));
+    }
+    for m in found.methods.difference(&expected) {
+        problems.push(format!("registered but not in the tables of lib.rs: {m:?}"));
+    }
+    for c in found.declared_consts.difference(&found.registered_consts) {
+        problems.push(format!("{c} is declared but not in METHODS"));
+    }
+    for c in found.registered_consts.difference(&found.declared_consts) {
+        problems.push(format!("{c} is in METHODS but not declared"));
+    }
+    problems
+}
+
+#[test]
+fn the_jni_registration_matches_the_export_tables_exactly() {
+    let problems = jni_problems(JNI_SOURCE);
+    assert!(problems.is_empty(), "{problems:#?}");
+    // Eight methods: the five mirrored exports and the three handle helpers.
+    assert_eq!(
+        parse_jni_source(JNI_SOURCE).methods.len(),
+        READ_PATH_EXPORTS.len() + JNI_SUPPORT_METHODS.len()
+    );
+}
+
+#[test]
+fn a_renamed_jni_method_fails_the_comparison() {
+    let renamed = JNI_SOURCE.replace("native_get_chain_tip(", "native_get_tip(");
+    assert!(!jni_problems(&renamed).is_empty());
+}
+
+#[test]
+fn a_missing_jni_registration_fails_the_comparison() {
+    // A Windows checkout may turn the source's line endings into CRLF.
+    let source = JNI_SOURCE.replace("\r\n", "\n");
+    let removed = source.replace("    SYNC_FREE,\n];", "];");
+    assert_ne!(
+        removed, source,
+        "the array layout changed; update this test"
+    );
+    assert!(!jni_problems(&removed).is_empty());
+
+    let dropped = JNI_SOURCE.replacen(
+        "const SYNC_CANCEL: NativeMethod = native_method! {",
+        "const SYNC_CANCEL: NativeMethod = {",
+        1,
+    );
+    assert_ne!(dropped, JNI_SOURCE);
+    assert!(!jni_problems(&dropped).is_empty());
+}
+
+#[test]
+fn a_changed_jni_signature_fails_the_comparison() {
+    let changed = JNI_SOURCE.replace(
+        "native_find_block_height(grpc_url: JString, timestamp: jlong,",
+        "native_find_block_height(grpc_url: JString, timestamp: jint,",
+    );
+    assert_ne!(changed, JNI_SOURCE);
+    assert!(!jni_problems(&changed).is_empty());
 }
 
 fn header_functions() -> BTreeSet<String> {

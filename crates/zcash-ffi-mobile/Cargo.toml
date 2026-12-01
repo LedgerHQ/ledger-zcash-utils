@@ -2,7 +2,7 @@
 name = "zcash-ffi-mobile"
 version = "0.1.0"
 edition = "2021"
-description = "iOS (C ABI) binding of the Zcash read path: chain queries, block scanning and transaction details"
+description = "iOS (C ABI) and Android (JNI) binding of the Zcash read path: chain queries, block scanning and transaction details"
 license.workspace = true
 
 [lib]
@@ -28,6 +28,24 @@ serde_json   = { workspace = true }
 anyhow       = { workspace = true }
 # Caps the decryption pool (see runtime.rs); the version zcash-crypto already uses.
 rayon        = { workspace = true }
+
+# The JNI doorway exists only on Android; other targets never resolve the crate
+# unless `jni-host-test` is on. `invocation` is the part that starts a JVM from
+# Rust, which only that feature needs.
+jni          = { workspace = true, optional = true, features = ["invocation"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni          = { workspace = true }
+
+[features]
+# Off by default and never enabled by a consumer. Compiles `ffi/jni.rs` on the host
+# and pulls the JVM launcher, so `tests/jni_host.rs` can run the real JNI wrappers
+# in a JVM. Needs a JDK at test time (docs/ffi-mobile.md).
+jni-host-test = ["dep:jni"]
+
+[[test]]
+name = "jni_host"
+required-features = ["jni-host-test"]
 
 [dev-dependencies]
 # TcpListener for the mock gRPC endpoint.

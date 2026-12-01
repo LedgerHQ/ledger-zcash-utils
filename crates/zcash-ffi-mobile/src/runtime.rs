@@ -22,8 +22,8 @@
 //! - **Never panics on start-up.** A runtime that cannot be built is reported to
 //!   every caller as an engine error.
 //!
-//! [`block_on`] must not be called from a runtime thread. The C ABI (and the planned JNI
-//! doorway) is entered from foreign threads, so that cannot happen through it.
+//! [`block_on`] must not be called from a runtime thread. The C ABI and the JNI
+//! doorway are entered from foreign threads, so that cannot happen through it.
 
 use std::future::Future;
 use std::sync::OnceLock;
