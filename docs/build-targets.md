@@ -40,7 +40,7 @@ Both scripts **fail** when a function declared in `crates/zcash-ffi-mobile/inclu
 **Output:** `dist/ZcashFfiMobile.xcframework`
 
 - `ios-arm64` — device
-- `ios-arm64_x86_64-simulator` — simulator (fat: arm64 + x86_64)
+- `ios-arm64-simulator` — simulator, Apple silicon (arm64) only
 
 ```bash
 ./scripts/build-mobile-ios.sh
@@ -50,7 +50,13 @@ Headers (`zcash_ffi_mobile.h` + `module.modulemap`) are embedded in each slice, 
 
 The script builds at `IPHONEOS_DEPLOYMENT_TARGET=16.4`, the app's minimum (ledger-live-mobile `ios/Podfile`), and fails if any object in a slice declares a newer minimum. Without the variable, the crypto crates' assembly objects (built by `cc`) take the SDK's default and the app's linker reports "built for newer iOS version". Set the variable to build for another minimum; the check follows it.
 
-Drop `x86_64-apple-ios` from `SIM_TARGETS` if nobody needs the Intel simulator.
+The published package carries Apple silicon only. On an Intel Mac, build the simulator slice with the x86_64 architecture added, which the script then names `ios-arm64_x86_64-simulator` (fat: arm64 + x86_64):
+
+```bash
+ZCASH_IOS_SIM_X86_64=1 ./scripts/build-mobile-ios.sh
+```
+
+The script also fails when a slice carries other architectures than these.
 
 ### Android — per-ABI shared libraries (`scripts/build-mobile-android.sh`)
 
