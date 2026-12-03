@@ -1,0 +1,17 @@
+import { NativeModules } from "react-native";
+import { createZcashFfi, type ZcashFfiNativeModule } from "./client";
+
+export {
+  ZCASH_FFI_ERROR_CODES,
+  ZcashFfiError,
+  createZcashFfi,
+  type ZcashFfi,
+  type ZcashFfiErrorCode,
+  type ZcashFfiNativeModule,
+} from "./client";
+
+const api = createZcashFfi((NativeModules.ZcashFfiModule as ZcashFfiNativeModule) ?? null);
+
+export const isZcashFfiAvailable = api.isZcashFfiAvailable;
+export const deriveOrchardAddress = api.deriveOrchardAddress;
+export const chainTip = api.chainTip;
