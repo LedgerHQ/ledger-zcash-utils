@@ -20,7 +20,7 @@ The `.node` file is loaded by `index.js` which is the npm package entry point.
 
 ## Mobile — the `mobile` profile, never `release`
 
-Both mobile targets build `zcash-ffi-mobile` (see [`ffi-mobile.md`](ffi-mobile.md)) with `--profile mobile`. Both scripts run in CI (jobs `Mobile (iOS)` and `Mobile (Android)`, only when the binding, the engine crates, the lockfile or the scripts change) and upload nothing: they are gates, and a developer builds locally to test.
+Both mobile targets build `zcash-ffi-mobile` (see [`ffi-mobile.md`](ffi-mobile.md)) with `--profile mobile`. Both scripts run in CI (jobs `Mobile (iOS)` and `Mobile (Android)`, only when the binding, the engine crates, the lockfile or the scripts change) and upload nothing: they are gates, and a developer builds locally to test. At release the same scripts run again in the `Mobile iOS` and `Mobile Android` jobs of `publish-release.yml`, which keep the output and a checksum list for the job that publishes the mobile package ([Release](../CONTRIBUTING.md#release)).
 
 **This is not interchangeable with `--release`.** The `release` profile sets `lto = true`, under which rustc writes **LLVM bitcode** into the archive instead of native object code. Rust 1.97's LLVM 22 bitcode is unreadable by Xcode's toolchain: the `.a` exports no symbols and the iOS link fails with
 
