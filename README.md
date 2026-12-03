@@ -18,6 +18,8 @@ Prebuilt `.node` binaries are published for six targets — `darwin-arm64`, `dar
 
 Node.js 24 or later. The addon is a native module, so it runs in Node and in the Electron main process, not in a browser or a renderer without `nodeIntegration`.
 
+For React Native, the prebuilt iOS and Android engine is packaged separately as `@ledgerhq/zcash-utils-react-native`; see [`react-native/README.md`](react-native/README.md).
+
 ## Quick start — scanning
 
 ```typescript
@@ -217,6 +219,7 @@ What that support is tested against is worth knowing, since the pool is young. W
 - [`docs/block-sync.md`](docs/block-sync.md) — gRPC trial + full decryption
 - [`docs/ffi-node.md`](docs/ffi-node.md) — this addon in depth, with worked examples
 - [`docs/build-targets.md`](docs/build-targets.md) — build scripts and prerequisites
+- [`react-native/README.md`](react-native/README.md) — the React Native package (iOS XCFramework, Android libraries) and how to link a local build into an app
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) — building, testing, CLI usage, release process
 
 ## License
