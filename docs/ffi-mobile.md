@@ -16,6 +16,8 @@ The Android JVM cannot call a C ABI, so on Android the same operations are also 
 
 Build scripts and their checks: [`build-targets.md`](build-targets.md#mobile--the-mobile-profile-never-release).
 
+The XCFramework, the Android libraries and the native bridge ship as one npm package, `@ledgerhq/zcash-utils-react-native` (see [`react-native/README.md`](../react-native/README.md)). It is released at the desktop version by its own job after the desktop publish: [Release](../CONTRIBUTING.md#release).
+
 ## Exports
 
 Each operation exists as a Node export and a C function (declared in `crates/zcash-ffi-mobile/include/zcash_ffi_mobile.h`). The JNI column is the Kotlin method registered by `ffi/jni.rs`. `READ_PATH_EXPORTS` and `JNI_SUPPORT_METHODS` in `crates/zcash-ffi-mobile/src/lib.rs` are the tables and record each method's name and signature; `tests/parity.rs` checks the Node export and C function columns, and that the methods registered in `ffi/jni.rs` (names and signatures) are exactly the ones the tables list, so a rename or a missing registration fails a host test.

@@ -124,7 +124,8 @@ Versioning is managed with [Changesets](https://changesets.dev) v3, which needs 
    1. builds the `.node` binaries and the CLI binaries in parallel on their platforms;
    2. moves each `.node` binary into its platform package (`npm/<triple>`, published as `@ledgerhq/zcash-utils-<triple>`), pins those packages as `optionalDependencies` of the main package, and packs all of them once (`changeset pack` for the main package, `pnpm pack` for the platform ones);
    3. attests those exact tarballs (SLSA provenance) with `LedgerHQ/actions-security`'s `attest-for-npmsjs-com`. The attestation is bound to the tarball bytes, which is why packing and publishing are separate steps;
-   4. publishes the platform tarballs, then the main one (`changeset publish --from-pack-dir`), pushes the `v{version}` tag, creates the GitHub Release and attaches the CLI binaries to it.
+   4. publishes the platform tarballs, then the main one (`changeset publish --from-pack-dir`), pushes the `v{version}` tag, creates the GitHub Release and attaches the CLI binaries to it;
+   5. builds the mobile artifacts (the iOS XCFramework and the four Android libraries) in two jobs that run the build scripts and their checks, then, after step 4 and in its own job, verifies their checksums, packs `@ledgerhq/zcash-utils-react-native`, attests the tarball and publishes it.
 
 On each push to `main`, the workflow first selects a mode: `version` when changesets are pending, `publish` when `package.json` holds a version the registry does not have, and nothing otherwise. Pending changesets take precedence, so a version is published only by the run of the commit that merged its version pull request. The workflow can also be started from the Actions tab, on `main` only; on any other branch every job is skipped. A version already on the registry is never packed or published again.
 
@@ -147,18 +148,23 @@ A re-run cannot finish a release whose publish already reached the registry, bec
 
   The CLI binaries are the `cli-*` artifacts of the failed run.
 
+- **The desktop packages are published but `@ledgerhq/zcash-utils-react-native` is not** (a mobile build or the `publish-mobile` job failed). Use "Re-run failed jobs" on that run: the build jobs and the publish job run again, and the job packs nothing when the registry already has the version.
+
 ### Artifacts produced per release
 
-| Artifact                           | Distribution        | Platforms                 |
-| ---------------------------------- | ------------------- | ------------------------- |
-| `@ledgerhq/zcash-utils`            | Public npm registry | All (JS loader and types) |
-| `@ledgerhq/zcash-utils-<triple>`   | Public npm registry | One `.node` each          |
-| `ledger-zcash-cli-macos-universal` | GitHub Release      | macOS arm64 + x64         |
-| `ledger-zcash-cli-linux-x86_64`    | GitHub Release      | Linux x64 (static musl)   |
+| Artifact | Distribution | Platforms |
+| --- | --- | --- |
+| `@ledgerhq/zcash-utils` | Public npm registry | All (JS loader and types) |
+| `@ledgerhq/zcash-utils-<triple>` | Public npm registry | One `.node` each |
+| `@ledgerhq/zcash-utils-react-native` | Public npm registry | iOS (device, Apple-silicon simulator) and Android (four ABIs) |
+| `ledger-zcash-cli-macos-universal` | GitHub Release | macOS arm64 + x64 |
+| `ledger-zcash-cli-linux-x86_64` | GitHub Release | Linux x64 (static musl) |
 
 The `.node` binaries are built in a CI matrix for each OS/architecture target, collected in the publish job, and moved into their `npm/<triple>` platform package. The main package lists those as `optionalDependencies`, so a package manager installs only the one matching the host. The `index.js` NAPI-RS loader looks for a local `.node` file first (a development build), then falls back to the `@ledgerhq/zcash-utils-<triple>` package. A consumer that packages for another platform or architecture than the one it installs on (an Electron universal macOS build, for instance) must install the matching platform packages too, e.g. with pnpm's `supportedArchitectures`.
 
 The package is published to Ledger's JFrog registry, which relays it to the **public npm registry** together with its attestation, so consumers need no registry configuration. The publish job authenticates through Ledger's release infrastructure via OIDC rather than a long-lived token, which is why no npm credential appears among the secrets below.
+
+The mobile package (`react-native/`) takes the root version from the same script as the platform packages, but it is not one of them: the main package never lists it as an optional dependency, so a desktop install does not fetch it. Its build jobs run the same scripts as the pull request jobs, so the symbol, iOS minimum-version and 16 KB alignment checks run at release too. They record checksums once the checks passed, `publish-mobile` verifies them before packing, and the checks' output appears in that run's summary under "Mobile release gates". The job runs after the desktop publish, so a mobile failure does not block the desktop release; "Re-run failed jobs" repeats only the mobile jobs. Build and link procedure: [`react-native/README.md`](react-native/README.md).
 
 CLI binaries are attached to the tagged GitHub Release (`v{version}`) and are not part of the npm package.
 
