@@ -38,11 +38,13 @@ jobs:
   # the two mobile builds below are needed. A skipped job counts as passed for a
   # required check. The list is what the builds read: the binding, the engine
   # crates it links, the lockfile and manifest, the two scripts and this file.
+  # `package` is the shorter list the React Native package check reads.
   mobile-changes:
     name: Mobile changes
     runs-on: ubuntu-latest
     outputs:
       build: ${{ steps.diff.outputs.build }}
+      package: ${{ steps.diff.outputs.package }}
 
     steps:
       # A pull request is checked out as a merge commit whose first parent is the
@@ -58,6 +60,59 @@ jobs:
           else
             echo "build=false" >> "$GITHUB_OUTPUT"
           fi
+          if git diff --name-only HEAD^1 HEAD | grep -qE '^(react-native/|scripts/package-mobile\.mjs$|package\.json$|\.github/workflows/build-test\.yml$)'; then
+            echo "package=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "package=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  # The React Native package's own TypeScript and tests. No Rust and no native
+  # toolchain, so it takes about a minute. It does not build the libraries,
+  # stage them or publish anything: the staging script needs both platform
+  # builds, and only a release exercises that. The pack listing checks that the
+  # sources a consumer needs are in the tarball (the binaries are not built here).
+  mobile-package:
+    name: Mobile (package)
+    needs: mobile-changes
+    if: needs.mobile-changes.outputs.package == 'true'
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ vars.NODE_VERSION || '24' }}
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install
+
+      - name: Compile the package
+        run: pnpm exec tsc -p react-native/tsconfig.json
+
+      - name: Type-check the tests
+        run: pnpm exec tsc -p react-native/tsconfig.test.json --noEmit
+
+      - name: Run the package tests
+        run: pnpm test:mobile-js
+
+      - name: Check the package contents
+        working-directory: react-native
+        run: |
+          npm pack --dry-run --json > "$RUNNER_TEMP/pack.json"
+          node -e '
+            const files = new Set(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))[0].files.map((f) => f.path));
+            const required = ["lib/index.js", "lib/index.d.ts", "ZcashUtilsReactNative.podspec", "android/build.gradle", "ios/ZcashFfiModule.swift", "ios/ZcashFfiModule.m"];
+            const missing = required.filter((f) => !files.has(f));
+            if (missing.length) {
+              console.error("missing from the package: " + missing.join(", "));
+              process.exit(1);
+            }
+            console.log(files.size + " files, every required source is present");
+          ' "$RUNNER_TEMP/pack.json"
 
   # Host tests never compile the iOS and Android branches (the bundled TLS roots
   # of zcash-sync, the JNI module), so build the real artifacts. The script builds
