@@ -9,8 +9,12 @@ final class ZcashFfiModule: NSObject, RCTBridgeModule {
   static func requiresMainQueueSetup() -> Bool { false }
 
   // chainTip blocks its thread until the network answers, so the calls run on
-  // a queue of their own rather than the main one.
-  private let queue = DispatchQueue(label: "com.ledger.live.zcash-ffi", qos: .userInitiated)
+  // a queue of their own rather than the main one. The queue is concurrent, so a slow
+  // chainTip does not hold back deriveOrchardAddress: the header says several threads
+  // may call the engine at once. The engine bounds a call (10 s to connect, 30 s per
+  // request).
+  private let queue = DispatchQueue(
+    label: "com.ledger.live.zcash-ffi", qos: .userInitiated, attributes: .concurrent)
 
   @objc var methodQueue: DispatchQueue { queue }
 
