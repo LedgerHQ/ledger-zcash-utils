@@ -1,0 +1,29 @@
+{
+  "name": "@ledgerhq/zcash-utils-react-native",
+  "version": "2.11.0",
+  "description": "React Native binding of the Zcash read path: iOS XCFramework and Android shared libraries",
+  "main": "lib/index.js",
+  "types": "lib/index.d.ts",
+  "files": [
+    "lib",
+    "ios",
+    "android",
+    "!android/build",
+    "!android/.gradle",
+    "!android/local.properties",
+    "ZcashUtilsReactNative.podspec",
+    "README.md"
+  ],
+  "peerDependencies": {
+    "react-native": ">=0.74.1"
+  },
+  "homepage": "https://github.com/LedgerHQ/ledger-zcash-utils",
+  "license": "Apache-2.0",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/LedgerHQ/ledger-zcash-utils.git"
+  }
+}
