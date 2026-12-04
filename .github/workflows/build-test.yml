@@ -60,7 +60,7 @@ jobs:
           else
             echo "build=false" >> "$GITHUB_OUTPUT"
           fi
-          if git diff --name-only HEAD^1 HEAD | grep -qE '^(react-native/|scripts/package-mobile\.mjs$|package\.json$|\.github/workflows/build-test\.yml$)'; then
+          if git diff --name-only HEAD^1 HEAD | grep -qE '^(react-native/|crates/zcash-ffi-mobile/(include/|tests/java/)|scripts/(package-mobile\.mjs|build-mobile-ios\.sh|test-mobile-.*\.sh)$|package\.json$|\.github/workflows/build-test\.yml$)'; then
             echo "package=true" >> "$GITHUB_OUTPUT"
           else
             echo "package=false" >> "$GITHUB_OUTPUT"
@@ -113,6 +113,41 @@ jobs:
             }
             console.log(files.size + " files, every required source is present");
           ' "$RUNNER_TEMP/pack.json"
+
+  # The bridge logic of the package, run for real: the Swift module on a Mac and the Kotlin
+  # module on a JVM, each against stand-ins for React Native, so the status-to-code
+  # mapping, the missing-output paths and the release of the engine's string are executed.
+  # The Swift script builds the real header into a fake engine; the Kotlin one downloads a
+  # pinned compiler and checks its SHA-256. Neither compiles the Objective-C shim, the
+  # Gradle module or the podspec: the first compile of those is in an app.
+  mobile-bridge-swift:
+    name: Mobile (Swift bridge)
+    needs: mobile-changes
+    if: needs.mobile-changes.outputs.package == 'true'
+    runs-on: macos-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run the Swift bridge against a fake engine
+        run: ./scripts/test-mobile-swift.sh
+
+  mobile-bridge-kotlin:
+    name: Mobile (Kotlin bridge)
+    needs: mobile-changes
+    if: needs.mobile-changes.outputs.package == 'true'
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Run the Kotlin bridge on a JVM
+        run: ./scripts/test-mobile-kotlin.sh
 
   # Host tests never compile the iOS and Android branches (the bundled TLS roots
   # of zcash-sync, the JNI module), so build the real artifacts. The script builds
