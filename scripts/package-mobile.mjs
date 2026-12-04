@@ -6,8 +6,9 @@
 //   node scripts/package-mobile.mjs [--release] [--dist <dir>]
 //
 // Default mode stages what exists and reports what is missing (a developer
-// builds one platform). --release fails unless the iOS slices and all four
-// Android ABIs are present. --dist reads a directory laid out like dist/.
+// builds one platform). --release fails unless the iOS slices (the simulator one
+// Apple silicon only) and all four Android ABIs are present. --dist reads a
+// directory laid out like dist/.
 
 import { cpSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import path from "node:path";
@@ -19,7 +20,11 @@ const pkg = path.join(root, "react-native");
 const FRAMEWORK = "ZcashFfiMobile.xcframework";
 const LIBRARY = "libzcash_ffi_mobile.so";
 const ABIS = ["arm64-v8a", "armeabi-v7a", "x86_64", "x86"];
-const IOS_SLICES = ["ios-arm64", "ios-arm64-simulator"];
+const IOS_DEVICE_SLICE = "ios-arm64";
+// The published package carries Apple silicon only. An Intel Mac builds the fat simulator
+// slice (ZCASH_IOS_SIM_X86_64=1), which is fine to stage locally and never to release.
+const IOS_SIMULATOR_SLICE = "ios-arm64-simulator";
+const IOS_SIMULATOR_SLICE_INTEL = "ios-arm64_x86_64-simulator";
 
 const args = process.argv.slice(2);
 const release = args.includes("--release");
@@ -46,8 +51,15 @@ if (existsSync(framework)) {
     .filter(entry => entry.isDirectory())
     .map(entry => entry.name);
   console.log(`ios: staged ${FRAMEWORK} (slices: ${slices.join(", ")})`);
-  for (const slice of IOS_SLICES) {
-    if (!slices.includes(slice)) problems.push(`missing iOS slice ${slice}`);
+  if (!slices.includes(IOS_DEVICE_SLICE)) problems.push(`missing iOS slice ${IOS_DEVICE_SLICE}`);
+  if (!slices.includes(IOS_SIMULATOR_SLICE)) {
+    if (!slices.includes(IOS_SIMULATOR_SLICE_INTEL)) {
+      problems.push(`missing iOS slice ${IOS_SIMULATOR_SLICE}`);
+    } else if (release) {
+      problems.push(`the release carries Apple silicon only, found ${IOS_SIMULATOR_SLICE_INTEL}`);
+    } else {
+      console.log(`ios: ${IOS_SIMULATOR_SLICE_INTEL} is for local use, a release needs ${IOS_SIMULATOR_SLICE}`);
+    }
   }
 } else {
   problems.push(`missing ${path.join(dist, FRAMEWORK)}`);

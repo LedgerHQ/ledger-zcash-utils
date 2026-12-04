@@ -609,6 +609,17 @@ jobs:
           ls -lh "${tarballs[@]}" 2>/dev/null || true
           echo "Packed ${#tarballs[@]} tarball(s) into $OUT_DIR"
 
+      # The checksums above cover the downloaded files, not what `pnpm pack` kept of them.
+      - name: 🔍 Check the tarball holds the binaries
+        if: steps.pack.outputs.count != '0'
+        env:
+          OUT_DIR: ${{ steps.pack.outputs.out-dir }}
+        run: |
+          set -euo pipefail
+          while read -r tarball; do
+            ./scripts/check-mobile-tarball.sh "$tarball"
+          done < "$OUT_DIR/mobile-tarballs.txt"
+
       - name: 🔏 Attest the tarball
         if: steps.pack.outputs.count != '0'
         # actions/attest-for-npmsjs-com-0.1.2
