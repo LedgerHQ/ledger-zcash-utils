@@ -82,6 +82,12 @@ The script asserts **16 KB page alignment** on the 64-bit ABIs (every `LOAD` seg
 
 Library sizes are the product of the engine linked in (sync, TLS, tokio), not of the binding. Read them from the script output rather than from this page.
 
+### Symbols and size of the mobile package
+
+The mobile profile inherits `strip = true` from the release profile in the root `Cargo.toml`, so every published binary is stripped and no debug symbols are published separately. A crash inside the engine can be symbolicated only against a local build of the same commit. Publishing symbols, or keeping them in the binaries, is a decision to make here before changing the profile.
+
+The 2.11.0 package measured 44.4 MB packed and 103.9 MB unpacked, with the Apple-silicon-only simulator slice. The registry's per-package size limit is not confirmed, so the first release is its test; the largest earlier package was 33.1 MB packed.
+
 ---
 
 ## CLI — macOS universal (`scripts/build-cli-macos.sh`)
