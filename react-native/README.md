@@ -74,6 +74,10 @@ A smoke check that logs this result belongs in the app (it uses the app's logger
 
 ```sh
 pnpm test:mobile-js
+./scripts/test-mobile-swift.sh
+./scripts/test-mobile-kotlin.sh
 ```
 
-The Swift, Objective-C, Kotlin, Gradle and podspec files are not compiled by this repository's CI: they compile for the first time inside an app.
+The two scripts run the bridge logic of the Swift and Kotlin modules for real, against stand-ins for React Native (`test/swift`, `test/kotlin`). The Swift one also needs the C header, which it compiles into a fake engine, so a drift between the header and the bridge fails to build. The Kotlin one downloads a pinned compiler into `target/kotlin-test` and checks its SHA-256.
+
+They cover the status-to-code mapping, the missing-output paths and the release of the engine's string. They do not compile the Objective-C shim, the Gradle module or the podspec: those compile for the first time inside an app.

@@ -1,0 +1,9 @@
+module ZcashFfiMobile {
+  header "../../../../crates/zcash-ffi-mobile/include/zcash_ffi_mobile.h"
+  export *
+}
+
+module FakeFfi {
+  header "fake_ffi.h"
+  export *
+}
