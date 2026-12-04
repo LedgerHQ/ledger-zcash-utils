@@ -13,7 +13,11 @@ import kotlinx.coroutines.launch
 // native methods on com/ledger/live/ZcashFfiModule from JNI_OnLoad.
 class ZcashFfiModule(
     reactContext: ReactApplicationContext,
-    coroutineDispatcher: CoroutineDispatcher = Dispatchers.Default
+    // IO, not Default: chainTip blocks its thread until the network answers, and the
+    // Default pool is sized to the CPU count and shared by the whole app.
+    coroutineDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    // Injectable so a host test can run `call` without the native library.
+    private val isLibraryLoaded: () -> Boolean = { libraryLoaded }
 ) : ReactContextBaseJavaModule(reactContext) {
 
     private val coroutineScope = CoroutineScope(coroutineDispatcher)
@@ -32,9 +36,9 @@ class ZcashFfiModule(
 
     // Never log an argument or a failure detail: a viewing key exposes the
     // account's whole history.
-    private fun call(promise: Promise, invoke: (IntArray) -> String?) {
+    internal fun call(promise: Promise, invoke: (IntArray) -> String?) {
         coroutineScope.launch {
-            if (!libraryLoaded) {
+            if (!isLibraryLoaded()) {
                 promise.reject(CODE_UNAVAILABLE, MESSAGE_UNAVAILABLE)
                 return@launch
             }
