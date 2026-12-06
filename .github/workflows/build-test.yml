@@ -249,6 +249,10 @@ jobs:
         with:
           tool: nextest
 
+      # Two steps so the log shows what the compile costs apart from the run.
+      - name: Build the test binaries
+        run: cargo nextest run --workspace --no-run
+
       - name: Run Rust tests (shard ${{ matrix.shard }}/3)
         run: cargo nextest run --workspace --partition count:${{ matrix.shard }}/3
 
