@@ -84,9 +84,11 @@ Library sizes are the product of the engine linked in (sync, TLS, tokio), not of
 
 ### Symbols and size of the mobile package
 
-The mobile profile inherits `strip = true` from the release profile in the root `Cargo.toml`, so every published binary is stripped and no debug symbols are published separately. A crash inside the engine can be symbolicated only against a local build of the same commit. Publishing symbols, or keeping them in the binaries, is a decision to make here before changing the profile.
+The mobile profile inherits `strip = true` from the release profile in the root `Cargo.toml`. That strips the Android shared libraries, but not a static archive, so `scripts/build-mobile-ios.sh` runs `strip -S -x` on both iOS archives. Measured on the device archive: the debug sections go (3,630 before, none after) and the archive shrinks from 40.5 MB to 31.1 MB, while its 8,832 global symbols, the ones the app links against, stay. The archive still carries non-exported symbols, so its symbol table is smaller but not empty.
 
-The 2.11.0 package measured 44.4 MB packed and 103.9 MB unpacked, with the Apple-silicon-only simulator slice. The registry's per-package size limit is not confirmed, so the first release is its test; the largest earlier package was 33.1 MB packed.
+No debug symbols are published separately: a crash inside the engine is symbolicated against a local build of the same commit. Publishing symbols, or keeping debug information in the archives, is a decision to make here before changing the build script or the profile.
+
+With the stripped archives the 2.11.0 package measured 40.2 MB packed and 85.0 MB unpacked (44.4 MB and 103.9 MB before stripping), with the Apple-silicon-only simulator slice. The registry's per-package size limit is not confirmed, so the first release is its test; the largest earlier package was 33.1 MB packed.
 
 ---
 

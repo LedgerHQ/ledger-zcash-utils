@@ -54,7 +54,8 @@ done
 # xcodebuild refuses to overwrite an existing .xcframework, so clear prior output.
 if [ -d "$BUILD_DIR" ]; then rm -r "$BUILD_DIR"; fi
 if [ -d "$OUTPUT" ]; then rm -r "$OUTPUT"; fi
-mkdir -p "$BUILD_DIR/simulator" "$DIST_DIR"
+mkdir -p "$BUILD_DIR/device" "$BUILD_DIR/simulator" "$DIST_DIR"
+cp "$REPO_ROOT/target/$DEVICE_TARGET/$PROFILE/$LIB" "$BUILD_DIR/device/$LIB"
 
 echo ""
 sim_inputs=()
@@ -68,10 +69,20 @@ else
     cp "${sim_inputs[0]}" "$BUILD_DIR/simulator/$LIB"
 fi
 
+# The profile's `strip = true` strips the Android shared libraries but not a
+# static archive, so the archives are stripped here: -S drops the debug sections,
+# -x the local symbols. The global symbols the app links against stay, and the
+# export check below runs on the stripped archives. A crash inside the engine is
+# symbolicated against a local build of the same commit.
+echo ""
+echo "Stripping debug information and local symbols from the archives..."
+strip -S -x "$BUILD_DIR/device/$LIB"
+strip -S -x "$BUILD_DIR/simulator/$LIB"
+
 echo ""
 echo "Creating XCFramework..."
 xcodebuild -create-xcframework \
-    -library "$REPO_ROOT/target/$DEVICE_TARGET/$PROFILE/$LIB" -headers "$INCLUDE_DIR" \
+    -library "$BUILD_DIR/device/$LIB"                         -headers "$INCLUDE_DIR" \
     -library "$BUILD_DIR/simulator/$LIB"                      -headers "$INCLUDE_DIR" \
     -output "$OUTPUT"
 
