@@ -617,8 +617,14 @@ jobs:
         run: |
           set -euo pipefail
           while read -r tarball; do
-            ./scripts/check-mobile-tarball.sh "$tarball"
+            ./scripts/check-mobile-tarball.sh "$tarball" 2>&1 | tee -a "$RUNNER_TEMP/gates-tarball.txt"
           done < "$OUT_DIR/mobile-tarballs.txt"
+          {
+            echo "### Packed tarball"
+            echo '```'
+            cat "$RUNNER_TEMP/gates-tarball.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: 🔏 Attest the tarball
         if: steps.pack.outputs.count != '0'

@@ -60,7 +60,7 @@ jobs:
           else
             echo "build=false" >> "$GITHUB_OUTPUT"
           fi
-          if git diff --name-only HEAD^1 HEAD | grep -qE '^(react-native/|crates/zcash-ffi-mobile/(include/|tests/java/)|scripts/(package-mobile\.mjs|build-mobile-ios\.sh|test-mobile-.*\.sh)$|package\.json$|\.github/workflows/build-test\.yml$)'; then
+          if git diff --name-only HEAD^1 HEAD | grep -qE '^(react-native/|crates/zcash-ffi-mobile/(include/|tests/java/)|scripts/(package-mobile\.mjs|build-mobile-ios\.sh|check-mobile-tarball\.sh|sync-platform-packages\.mjs|test-mobile-.*\.sh)$|package\.json$|\.github/workflows/build-test\.yml$)'; then
             echo "package=true" >> "$GITHUB_OUTPUT"
           else
             echo "package=false" >> "$GITHUB_OUTPUT"
