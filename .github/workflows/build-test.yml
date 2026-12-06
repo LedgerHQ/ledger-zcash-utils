@@ -217,13 +217,17 @@ jobs:
       - name: Smoke-test NAPI surface
         run: pnpm napi-smoke
 
+  # The tests are split in three shards that run on separate machines: the proving
+  # tests of zcash-crypto are CPU-bound, so more cores shorten the job. nextest does
+  # the split; it does not run doctests, so shard 1 runs them with cargo test.
   rust-tests:
-    name: Rust tests (${{ matrix.os }})
+    name: Rust tests (${{ matrix.os }}, shard ${{ matrix.shard }}/3)
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
+        shard: [1, 2, 3]
 
     # The proving tests of zcash-crypto dominate this job and run far faster optimised.
     # The setting is for this job only: Cargo.toml, local builds and scripts/coverage.sh
@@ -241,5 +245,13 @@ jobs:
         with:
           key: dev-opt-level-2
 
-      - name: Run Rust tests
-        run: cargo test --workspace
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+
+      - name: Run Rust tests (shard ${{ matrix.shard }}/3)
+        run: cargo nextest run --workspace --partition count:${{ matrix.shard }}/3
+
+      - name: Run doctests
+        if: matrix.shard == 1
+        run: cargo test --workspace --doc
