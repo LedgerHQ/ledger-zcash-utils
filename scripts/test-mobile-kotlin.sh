@@ -12,8 +12,9 @@ set -euo pipefail
 
 KOTLIN_VERSION=2.2.20
 KOTLIN_SHA256=81f0264c9073b5cbbdb3ff8418cf2c5dac076879fc156fa1a6462f5a5acc4420
-COROUTINES_VERSION=1.10.2
-COROUTINES_SHA256=5ca175b38df331fd64155b35cd8cae1251fa9ee369709b36d42e0a288ccce3fd
+# The version android/build.gradle declares, so the test runs on what the module asks for.
+COROUTINES_VERSION=1.8.1
+COROUTINES_SHA256=f3d4f5de1c391bbcc20f3b3435ccbac013521e76b6902d7d59635ec15c1f797e
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 src="$root/react-native"
