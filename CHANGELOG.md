@@ -1,5 +1,11 @@
 # @ledgerhq/zcash-utils
 
+## 2.12.0
+
+### Minor Changes
+
+- db2c347: Add `@ledgerhq/zcash-utils-react-native`, a React Native package carrying the iOS XCFramework, the Android libraries and the native bridge of the read path. The desktop packages are unchanged.
+
 ## 2.11.0
 
 ### Minor Changes
