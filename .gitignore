@@ -2,3 +2,6 @@
 /dist/
 node_modules/
 *.node
+/react-native/lib/
+/react-native/ios/ZcashFfiMobile.xcframework/
+/react-native/android/src/main/jniLibs/

@@ -2,8 +2,10 @@
 # Build the iOS XCFramework for zcash-ffi-mobile (device + simulator).
 # Requires: Rust toolchain (rustup) + Xcode (xcodebuild, lipo, otool)
 #
-# Fails when a function declared in the header is not exported by a slice, or
-# when any object in a slice declares a newer minimum iOS than the one below.
+# Fails when a function declared in the header is not exported by a slice, when
+# any object in a slice declares a newer minimum iOS than the one below, or when
+# a slice has other architectures than expected (device: arm64; simulator: arm64,
+# plus x86_64 only with ZCASH_IOS_SIM_X86_64=1).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -27,10 +29,16 @@ PROFILE="mobile"
 export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-16.4}"
 MIN_IOS="$IPHONEOS_DEPLOYMENT_TARGET"
 
-# Simulator slices are lipo'd into one fat archive. x86_64 covers Intel Macs; drop
-# it from SIM_TARGETS if the team is entirely on Apple Silicon and build time matters.
+# The published simulator slice is Apple silicon only. An Intel Mac builds locally
+# with ZCASH_IOS_SIM_X86_64=1, which adds an x86_64 slice to the simulator archive
+# (lipo'd into one fat archive).
 DEVICE_TARGET="aarch64-apple-ios"
-SIM_TARGETS=("aarch64-apple-ios-sim" "x86_64-apple-ios")
+SIM_TARGETS=("aarch64-apple-ios-sim")
+EXPECTED_SIM_ARCHS="arm64"
+if [ "${ZCASH_IOS_SIM_X86_64:-}" = "1" ]; then
+    SIM_TARGETS+=("x86_64-apple-ios")
+    EXPECTED_SIM_ARCHS="arm64 x86_64"
+fi
 
 cd "$REPO_ROOT"
 
@@ -46,20 +54,35 @@ done
 # xcodebuild refuses to overwrite an existing .xcframework, so clear prior output.
 if [ -d "$BUILD_DIR" ]; then rm -r "$BUILD_DIR"; fi
 if [ -d "$OUTPUT" ]; then rm -r "$OUTPUT"; fi
-mkdir -p "$BUILD_DIR/simulator" "$DIST_DIR"
+mkdir -p "$BUILD_DIR/device" "$BUILD_DIR/simulator" "$DIST_DIR"
+cp "$REPO_ROOT/target/$DEVICE_TARGET/$PROFILE/$LIB" "$BUILD_DIR/device/$LIB"
 
 echo ""
-echo "Creating fat simulator archive with lipo..."
 sim_inputs=()
 for target in "${SIM_TARGETS[@]}"; do
     sim_inputs+=("$REPO_ROOT/target/$target/$PROFILE/$LIB")
 done
-lipo -create -output "$BUILD_DIR/simulator/$LIB" "${sim_inputs[@]}"
+if [ "${#sim_inputs[@]}" -gt 1 ]; then
+    echo "Creating fat simulator archive with lipo..."
+    lipo -create -output "$BUILD_DIR/simulator/$LIB" "${sim_inputs[@]}"
+else
+    cp "${sim_inputs[0]}" "$BUILD_DIR/simulator/$LIB"
+fi
+
+# The profile's `strip = true` strips the Android shared libraries but not a
+# static archive, so the archives are stripped here: -S drops the debug sections,
+# -x the local symbols. The global symbols the app links against stay, and the
+# export check below runs on the stripped archives. A crash inside the engine is
+# symbolicated against a local build of the same commit.
+echo ""
+echo "Stripping debug information and local symbols from the archives..."
+strip -S -x "$BUILD_DIR/device/$LIB"
+strip -S -x "$BUILD_DIR/simulator/$LIB"
 
 echo ""
 echo "Creating XCFramework..."
 xcodebuild -create-xcframework \
-    -library "$REPO_ROOT/target/$DEVICE_TARGET/$PROFILE/$LIB" -headers "$INCLUDE_DIR" \
+    -library "$BUILD_DIR/device/$LIB"                         -headers "$INCLUDE_DIR" \
     -library "$BUILD_DIR/simulator/$LIB"                      -headers "$INCLUDE_DIR" \
     -output "$OUTPUT"
 
@@ -135,6 +158,25 @@ for slice in "$OUTPUT"/*/"$LIB"; do
     done
 done
 rm -r "$BUILD_DIR/objects"
+
+# A slice must carry exactly the architectures promised above: an extra one
+# bloats the published package, a missing one breaks a build that links it.
+echo ""
+echo "Verifying the architectures of every slice..."
+for slice in "$OUTPUT"/*/"$LIB"; do
+    slice_name="$(basename "$(dirname "$slice")")"
+    case "$slice_name" in
+        *-simulator) expected="$EXPECTED_SIM_ARCHS" ;;
+        *) expected="arm64" ;;
+    esac
+    actual="$(lipo -archs "$slice" | tr ' ' '\n' | sort | tr '\n' ' ' | sed 's/ $//')"
+    expected_sorted="$(echo "$expected" | tr ' ' '\n' | sort | tr '\n' ' ' | sed 's/ $//')"
+    if [ "$actual" != "$expected_sorted" ]; then
+        echo "  ERROR: $slice_name has architectures '$actual', expected '$expected_sorted'." >&2
+        exit 1
+    fi
+    echo "  $slice_name: $actual"
+done
 
 echo ""
 echo "Done: $OUTPUT"

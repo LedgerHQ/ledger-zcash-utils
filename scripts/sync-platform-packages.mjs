@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Align npm/*/package.json versions with the root package version.
-// --optional-dependencies also pins them in the root manifest (publish time only).
+// Align npm/*/package.json and react-native/package.json versions with the root
+// package version. --optional-dependencies also pins the npm/* packages in the
+// root manifest (publish time only); the mobile package is never pinned there.
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -22,6 +23,14 @@ for (const { name: dir } of dirs.sort((a, b) => a.name.localeCompare(b.name))) {
   optionalDependencies[manifest.name] = version;
   console.log(`${manifest.name}@${version}`);
 }
+
+// The mobile package is released at the desktop version but is not a platform
+// package: no optionalDependencies entry, or desktop installs would fetch it.
+const mobileManifestPath = join(root, "react-native", "package.json");
+const mobileManifest = readJson(mobileManifestPath);
+mobileManifest.version = version;
+writeJson(mobileManifestPath, mobileManifest);
+console.log(`${mobileManifest.name}@${version}`);
 
 if (process.argv.includes("--optional-dependencies")) {
   rootManifest.optionalDependencies = optionalDependencies;

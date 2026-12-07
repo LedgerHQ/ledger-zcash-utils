@@ -219,6 +219,114 @@ jobs:
           path: ${{ matrix.artifact }}
           if-no-files-found: error
 
+  # ── Step 2c: Build the mobile artifacts (iOS XCFramework, Android libraries) ──
+  # The build scripts carry the gates (exported symbols against the header, iOS
+  # minimum version, 16 KB alignment). The version pull request does not run
+  # build-test.yml, so the same gates run again here, before anything ships.
+  # The gate output and the checksums travel with the artifact: publish-mobile
+  # verifies the sums and prints the output.
+  build-mobile-ios:
+    name: Mobile iOS
+    needs: select-mode
+    if: needs.select-mode.outputs.mode == 'publish'
+    permissions:
+      contents: read
+    runs-on: macos-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: mobile-ios
+
+      - name: Build the XCFramework and check it
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          ./scripts/build-mobile-ios.sh 2>&1 | tee dist/gates-ios.txt
+
+      # Recorded only after the gates passed, so the sums describe checked bytes.
+      - name: Record checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          find ZcashFfiMobile.xcframework -type f | sort | xargs shasum -a 256 > SHA256SUMS-ios
+          test -s SHA256SUMS-ios
+
+      - name: Upload the iOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobile-ios
+          path: |
+            dist/ZcashFfiMobile.xcframework
+            dist/gates-ios.txt
+            dist/SHA256SUMS-ios
+          if-no-files-found: error
+
+  build-mobile-android:
+    name: Mobile Android
+    needs: select-mode
+    if: needs.select-mode.outputs.mode == 'publish'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    env:
+      # Same pin as build-test.yml: the NDK ledger-live-mobile builds with.
+      NDK_VERSION: 28.0.12674087
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android,i686-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: mobile-android
+
+      - name: Install the pinned NDK
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --licenses > /dev/null || true
+          "$sdkmanager" --install "ndk;$NDK_VERSION"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Build the four ABIs and check them
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          ./scripts/build-mobile-android.sh 2>&1 | tee dist/gates-android.txt
+
+      - name: Record checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          find android -type f -name '*.so' | sort | xargs sha256sum > SHA256SUMS-android
+          test "$(wc -l < SHA256SUMS-android)" -eq 4
+
+      - name: Upload the Android artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobile-android
+          path: |
+            dist/android
+            dist/gates-android.txt
+            dist/SHA256SUMS-android
+          if-no-files-found: error
+
   # ── Step 3: Publish to JFrog, then tag and release on GitHub ─────────────────
   publish:
     name: Publish to JFrog
@@ -379,3 +487,158 @@ jobs:
             dist/ledger-zcash-cli-linux-x86_64
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # ── Step 4: Publish the mobile package ───────────────────────────────────────
+  # Runs after the desktop publish and apart from it: a mobile failure leaves a
+  # red run and no mobile tarball, never a blocked desktop release, and "Re-run
+  # failed jobs" repeats only the mobile jobs. The package takes the root
+  # version from scripts/sync-platform-packages.mjs and is not an optional
+  # dependency of the main package. Changesets does not know it, so it is
+  # packed with pnpm, like the platform packages.
+  publish-mobile:
+    name: Publish mobile package to JFrog
+    runs-on: public-ledgerhq-shared-medium
+    needs: [select-mode, publish, build-mobile-ios, build-mobile-android]
+    if: needs.select-mode.outputs.mode == 'publish'
+    concurrency:
+      group: ${{ github.workflow }}-publish
+      cancel-in-progress: false
+    permissions:
+      id-token: write # JFrog OIDC login and attestation signing
+      contents: read
+      attestations: write # SLSA provenance of the published tarball
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ vars.NODE_VERSION || '24' }}
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install
+
+      - name: Download the mobile artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: mobile-*
+          path: dist/
+          merge-multiple: true
+
+      # The packed bytes must be the ones the build jobs checked.
+      - name: Verify the checksums
+        shell: bash
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          for sums in SHA256SUMS-ios SHA256SUMS-android; do
+            test -s "$sums" || { echo "::error::missing $sums"; exit 1; }
+            sha256sum -c "$sums"
+          done
+          listed=$(cat SHA256SUMS-ios SHA256SUMS-android | wc -l)
+          present=$(find ZcashFfiMobile.xcframework android -type f | wc -l)
+          test "$listed" -eq "$present" || { echo "::error::$present files, $listed checksums"; exit 1; }
+
+      - name: Show the gates the build jobs passed
+        shell: bash
+        run: |
+          {
+            echo "## Mobile release gates"
+            for file in dist/gates-ios.txt dist/gates-android.txt dist/SHA256SUMS-ios dist/SHA256SUMS-android; do
+              echo "### $(basename "$file")"
+              echo '```'
+              cat "$file"
+              echo '```'
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Stage the artifacts and build the TypeScript
+        run: |
+          set -euo pipefail
+          node scripts/package-mobile.mjs --release --dist dist
+          pnpm exec tsc -p react-native/tsconfig.json
+          pnpm test:mobile-js
+
+      - name: 🔑 Login to JFrog Ledger
+        id: jfrog-login-publish
+        uses: LedgerHQ/actions-security/actions/jfrog-login@actions/jfrog-login-1
+
+      - name: ⚙️ Configure npmrc
+        shell: bash
+        env:
+          INPUTS_REGISTRY: ${{ vars.ARTIFACTORY_PUBLISH_URL }}
+          INPUTS_TOKEN: ${{ steps.jfrog-login-publish.outputs.oidc-token }}
+        run: |
+          cat << EOF >> "${HOME}/.npmrc"
+          @ledgerhq:registry=https://${INPUTS_REGISTRY}/
+          //${INPUTS_REGISTRY}/:_authToken=${INPUTS_TOKEN}
+          EOF
+
+      # An already-published version yields no tarball, keeping a re-run
+      # idempotent.
+      - name: 📦 Pack the mobile package
+        id: pack
+        env:
+          OUT_DIR: ${{ runner.temp }}/mobile-pack
+        run: |
+          set -euo pipefail
+          mkdir -p "$OUT_DIR/packages"
+          : > "$OUT_DIR/mobile-tarballs.txt"
+          dir=react-native
+          name=$(node -p "require('./${dir}/package.json').name")
+          version=$(node -p "require('./${dir}/package.json').version")
+          if [ "$(pnpm view "$name@$version" version 2>/dev/null)" = "$version" ]; then
+            echo "$name@$version is already published"
+          else
+            pnpm pack --dir "$dir" --pack-destination "$OUT_DIR/packages" | tail -n 1 >> "$OUT_DIR/mobile-tarballs.txt"
+          fi
+
+          shopt -s nullglob
+          tarballs=("$OUT_DIR"/packages/*.tgz)
+          shopt -u nullglob
+
+          {
+            echo "out-dir=$OUT_DIR"
+            echo "count=${#tarballs[@]}"
+          } >> "$GITHUB_OUTPUT"
+          ls -lh "${tarballs[@]}" 2>/dev/null || true
+          echo "Packed ${#tarballs[@]} tarball(s) into $OUT_DIR"
+
+      # The checksums above cover the downloaded files, not what `pnpm pack` kept of them.
+      - name: 🔍 Check the tarball holds the binaries
+        if: steps.pack.outputs.count != '0'
+        env:
+          OUT_DIR: ${{ steps.pack.outputs.out-dir }}
+        run: |
+          set -euo pipefail
+          while read -r tarball; do
+            ./scripts/check-mobile-tarball.sh "$tarball" 2>&1 | tee -a "$RUNNER_TEMP/gates-tarball.txt"
+          done < "$OUT_DIR/mobile-tarballs.txt"
+          {
+            echo "### Packed tarball"
+            echo '```'
+            cat "$RUNNER_TEMP/gates-tarball.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 🔏 Attest the tarball
+        if: steps.pack.outputs.count != '0'
+        # actions/attest-for-npmsjs-com-0.1.2
+        uses: LedgerHQ/actions-security/actions/attest-for-npmsjs-com@c92cff0840fbb28663c0061698e5e8ac5228dcce
+        with:
+          subject-path: ${{ steps.pack.outputs.out-dir }}/packages
+
+      - name: 🚀 Publish the mobile package to JFrog
+        if: steps.pack.outputs.count != '0'
+        env:
+          OUT_DIR: ${{ steps.pack.outputs.out-dir }}
+        run: |
+          set -euo pipefail
+          while read -r tarball; do
+            pnpm publish "$tarball" --no-git-checks
+          done < "$OUT_DIR/mobile-tarballs.txt"
