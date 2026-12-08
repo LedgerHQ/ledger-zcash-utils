@@ -169,6 +169,65 @@ ZcashFfiModule().syncCancel("not a handle")
 ZcashFfiModule().syncFree("-3")
 check(fake_ffi_cancel_count() == 1 && fake_ffi_handle_free_count() == 1, "cancel and free ignore an invalid handle")
 
+// findBlockHeight passes a whole timestamp as an unsigned 32-bit number.
+func findBlockHeight(_ url: String, _ timestamp: Double) -> Outcome {
+  call { module, resolve, reject in
+    module.findBlockHeight(url, timestamp: timestamp, resolver: resolve, rejecter: reject)
+  }
+}
+
+resetAll()
+fake_ffi_script(0, "2900000")
+outcome = findBlockHeight("https://indexer.example", 4_294_967_295)
+check(outcome.resolved == "2900000", "findBlockHeight resolves with the engine string, got \(String(describing: outcome.resolved))")
+check(lastFunction() == "zcash_find_block_height", "findBlockHeight calls the height function, got \(lastFunction())")
+check(lastArgument() == "https://indexer.example", "findBlockHeight passes the URL through")
+check(fake_ffi_last_timestamp() == UInt32.max, "findBlockHeight passes the timestamp exactly, got \(fake_ffi_last_timestamp())")
+check(fake_ffi_live_strings() == 0, "findBlockHeight leaks no engine string")
+
+// A fraction, a negative number or one beyond 32 bits never reaches the engine.
+for bad in [1.5, -1, 4_294_967_296, Double.nan, Double.infinity] {
+  resetAll()
+  fake_ffi_script(0, "never")
+  outcome = findBlockHeight("https://indexer.example", bad)
+  check(outcome.rejectedCode == "ZCASH_FFI_INVALID_ARG", "findBlockHeight(\(bad)) rejects with INVALID_ARG, got \(String(describing: outcome.rejectedCode))")
+  check(lastFunction() == "", "findBlockHeight(\(bad)) does not call the engine")
+}
+
+// transactionDetails passes every argument through, a nil network and key as null.
+func transactionDetails(_ requests: String, _ network: String?, _ ufvk: String?) -> Outcome {
+  call { module, resolve, reject in
+    module.transactionDetails(
+      "https://indexer.example", requestsJson: requests, network: network, ufvk: ufvk,
+      resolver: resolve, rejecter: reject)
+  }
+}
+
+resetAll()
+fake_ffi_script(0, "[{\"txid\":\"ab\",\"payees\":[]}]")
+outcome = transactionDetails("[{\"txid\":\"ab\"}]", "mainnet", "uview-key")
+check(outcome.resolved == "[{\"txid\":\"ab\",\"payees\":[]}]", "transactionDetails resolves with the engine string")
+check(lastFunction() == "zcash_transaction_details", "transactionDetails calls the details function, got \(lastFunction())")
+check(lastArgument() == "https://indexer.example", "transactionDetails passes the URL through")
+check(String(cString: fake_ffi_last_requests()) == "[{\"txid\":\"ab\"}]", "transactionDetails passes the requests through")
+check(String(cString: fake_ffi_last_network()) == "mainnet", "transactionDetails passes the network through")
+check(String(cString: fake_ffi_last_ufvk()) == "uview-key", "transactionDetails passes the key through")
+check(fake_ffi_live_strings() == 0, "transactionDetails leaks no engine string")
+
+resetAll()
+fake_ffi_script(0, "[]")
+outcome = transactionDetails("[]", nil, nil)
+check(outcome.resolved == "[]", "transactionDetails without a network or key still resolves")
+check(String(cString: fake_ffi_last_network()) == "<null>", "a nil network reaches the engine as null, got \(String(cString: fake_ffi_last_network()))")
+check(String(cString: fake_ffi_last_ufvk()) == "<null>", "a nil key reaches the engine as null, got \(String(cString: fake_ffi_last_ufvk()))")
+
+resetAll()
+fake_ffi_script(-6, "requests_json is not valid JSON")
+outcome = transactionDetails("not json", nil, nil)
+check(outcome.rejectedCode == "ZCASH_FFI_INVALID_ARG", "a refused request maps its status, got \(String(describing: outcome.rejectedCode))")
+check(outcome.rejectedMessage == "requests_json is not valid JSON", "a refused request carries the engine message")
+check(fake_ffi_live_strings() == 0, "a refused request frees the engine message")
+
 if failures > 0 {
   print("\(failures) check(s) failed")
   exit(1)

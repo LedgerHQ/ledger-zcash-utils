@@ -1,4 +1,4 @@
-// Fake of the three engine functions ios/ZcashFfiModule.swift calls. The signatures
+// Fake of the engine functions ios/ZcashFfiModule.swift calls. The signatures
 // come from the real header, which this file includes, so a drift between header and
 // bridge fails to compile. Replies are scripted by the test.
 #include <stdlib.h>
@@ -13,6 +13,10 @@ static char last_arg[256];
 static const char *last_function = "";
 static int free_count = 0;
 static int live_strings = 0;
+static uint32_t last_timestamp = 0;
+static char last_requests[256];
+static char last_network[64];
+static char last_ufvk[256];
 
 void fake_ffi_script(int status, const char *out) {
   scripted_status = status;
@@ -33,6 +37,10 @@ void fake_ffi_reset(void) {
   last_function = "";
   free_count = 0;
   live_strings = 0;
+  last_timestamp = 0;
+  last_requests[0] = 0;
+  last_network[0] = 0;
+  last_ufvk[0] = 0;
 }
 
 static int reply(const char *function, const char *arg, char **out) {
@@ -52,6 +60,33 @@ int zcash_orchard_address_from_ufvk(const char *ufvk, char **out) {
 
 int zcash_get_chain_tip(const char *grpc_url, char **out) {
   return reply("zcash_get_chain_tip", grpc_url, out);
+}
+
+uint32_t fake_ffi_last_timestamp(void) { return last_timestamp; }
+const char *fake_ffi_last_requests(void) { return last_requests; }
+const char *fake_ffi_last_network(void) { return last_network; }
+const char *fake_ffi_last_ufvk(void) { return last_ufvk; }
+
+static void record(char *into, size_t size, const char *value) {
+  strncpy(into, value ? value : "<null>", size - 1);
+  into[size - 1] = 0;
+}
+
+int zcash_find_block_height(const char *grpc_url, uint32_t timestamp, char **out) {
+  last_timestamp = timestamp;
+  return reply("zcash_find_block_height", grpc_url, out);
+}
+
+int zcash_transaction_details(const char *grpc_url, const char *requests_json,
+                              const char *network, const char *ufvk, char **out) {
+  record(last_requests, sizeof(last_requests), requests_json);
+  record(last_network, sizeof(last_network), network);
+  record(last_ufvk, sizeof(last_ufvk), ufvk);
+  if (requests_json == NULL) {
+    last_function = "zcash_transaction_details";
+    return ZCASH_ERR_NULL_ARG;
+  }
+  return reply("zcash_transaction_details", grpc_url, out);
 }
 
 void zcash_string_free(char *s) {

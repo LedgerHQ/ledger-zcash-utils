@@ -10,6 +10,13 @@ int fake_ffi_cancel_count(void);
 int fake_ffi_handle_free_count(void);
 void fake_ffi_reset_sync(void);
 
+// Block-height and transaction-details calls: the arguments the last call saw.
+// A null network or key reads back as "<null>".
+uint32_t fake_ffi_last_timestamp(void);
+const char *fake_ffi_last_requests(void);
+const char *fake_ffi_last_network(void);
+const char *fake_ffi_last_ufvk(void);
+
 // Scripted answer of the next engine call, and what the last call saw.
 void fake_ffi_script(int status, const char *out);
 const char *fake_ffi_last_arg(void);

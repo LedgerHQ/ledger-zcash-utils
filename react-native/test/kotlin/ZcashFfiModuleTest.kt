@@ -144,6 +144,32 @@ fun main() {
     module { false }.syncStart("{}", recorder)
     check(recorder.rejectedCode == "ZCASH_FFI_UNAVAILABLE", "syncStart without the library rejects with UNAVAILABLE")
 
+    // findBlockHeight refuses a fraction, NaN or infinity before any native call; a whole
+    // number goes on, and the engine checks its range.
+    for (bad in listOf(1.5, Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY)) {
+        recorder = Recorder()
+        module { true }.findBlockHeight("https://indexer.example", bad, recorder)
+        check(recorder.rejectedCode == "ZCASH_FFI_INVALID_ARG", "findBlockHeight($bad) rejects with INVALID_ARG, got ${recorder.rejectedCode}")
+        check(recorder.rejectedMessage == "timestamp is out of range", "findBlockHeight($bad) says the timestamp is out of range, got ${recorder.rejectedMessage}")
+        check(recorder.calls == 1, "findBlockHeight($bad) settles once")
+    }
+    for (timestamp in listOf(0.0, 1_745_000_000.0, 4_294_967_295.0)) {
+        recorder = Recorder()
+        module { true }.findBlockHeight("https://indexer.example", timestamp, recorder)
+        check(recorder.rejectedCode == "ZCASH_FFI_UNAVAILABLE", "findBlockHeight($timestamp) reaches the native call, got ${recorder.rejectedCode}")
+    }
+
+    // transactionDetails goes to the native call with or without a network and key.
+    recorder = Recorder()
+    module { true }.transactionDetails("https://indexer.example", "[]", "mainnet", "ufvk", recorder)
+    check(recorder.rejectedCode == "ZCASH_FFI_UNAVAILABLE", "transactionDetails reaches the native call, got ${recorder.rejectedCode}")
+    recorder = Recorder()
+    module { true }.transactionDetails("https://indexer.example", "[]", null, null, recorder)
+    check(recorder.rejectedCode == "ZCASH_FFI_UNAVAILABLE", "transactionDetails with null network and key reaches the native call, got ${recorder.rejectedCode}")
+    recorder = Recorder()
+    module { false }.transactionDetails("https://indexer.example", "[]", null, null, recorder)
+    check(recorder.rejectedCode == "ZCASH_FFI_UNAVAILABLE" && recorder.calls == 1, "transactionDetails without the library rejects once with UNAVAILABLE")
+
     // Cancel and free never throw: an invalid handle, a missing library or a missing symbol.
     var threw: Throwable? = null
     try {

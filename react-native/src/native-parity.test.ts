@@ -67,6 +67,33 @@ describe("native declarations", () => {
   });
 });
 
+describe("bridge methods", () => {
+  // A method missing from the Objective-C list is undefined in JS on iOS only,
+  // with no build error, so the four lists are compared here.
+  const client = read("react-native/src/client.ts");
+  const body = client.match(/interface ZcashFfiNativeModule \{([\s\S]*?)\n\}/)?.[1] ?? "";
+  const expected = [...body.matchAll(/^  (\w+)\(/gm)].map(m => m[1]).sort();
+
+  it("reads the methods of the native module interface", () => {
+    assert.ok(expected.includes("chainTip") && expected.includes("transactionDetails"));
+  });
+
+  it("are all exposed by the Kotlin module", () => {
+    const kotlin = read("react-native/android/src/main/kotlin/com/ledger/live/ZcashFfiModule.kt");
+    const names = [...kotlin.matchAll(/@ReactMethod\s+fun (\w+)\(/g)].map(m => m[1]).sort();
+    assert.deepEqual(names, expected);
+  });
+
+  it("are all implemented in Swift and declared to Objective-C", () => {
+    const swift = read("react-native/ios/ZcashFfiModule.swift");
+    const objc = read("react-native/ios/ZcashFfiModule.m");
+    const swiftNames = [...swift.matchAll(/@objc func (\w+)\(/g)].map(m => m[1]).sort();
+    const objcNames = [...objc.matchAll(/RCT_EXTERN_METHOD\((\w+)/g)].map(m => m[1]).sort();
+    assert.deepEqual(swiftNames, expected);
+    assert.deepEqual(objcNames, expected);
+  });
+});
+
 describe("iOS minimum", () => {
   it("is the same in the podspec and the build script", () => {
     const podspec = read("react-native/ZcashUtilsReactNative.podspec");
