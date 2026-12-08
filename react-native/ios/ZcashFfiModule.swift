@@ -8,9 +8,9 @@ final class ZcashFfiModule: NSObject, RCTBridgeModule {
 
   static func requiresMainQueueSetup() -> Bool { false }
 
-  // chainTip blocks its thread until the network answers, so the calls run on
+  // The network calls block their thread until the network answers, so the calls run on
   // a queue of their own rather than the main one. The queue is concurrent, so a slow
-  // chainTip does not hold back deriveOrchardAddress: the header says several threads
+  // network call does not hold back deriveOrchardAddress: the header says several threads
   // may call the engine at once. The engine bounds a call (10 s to connect, 30 s per
   // request).
   private let queue = DispatchQueue(
@@ -73,6 +73,37 @@ final class ZcashFfiModule: NSObject, RCTBridgeModule {
   ) {
     var out: UnsafeMutablePointer<CChar>?
     let status = zcash_get_chain_tip(grpcUrl, &out)
+    settle(status, out, resolve: resolve, reject: reject)
+  }
+
+  // A JS number arrives as a Double: a fraction or a value outside the
+  // engine's unsigned 32-bit range is rejected rather than truncated.
+  @objc func findBlockHeight(
+    _ grpcUrl: String,
+    timestamp: Double,
+    resolver resolve: @escaping RCTPromiseResolveBlock,
+    rejecter reject: @escaping RCTPromiseRejectBlock
+  ) {
+    guard let seconds = UInt32(exactly: timestamp) else {
+      reject(errorCode(for: ZCASH_ERR_INVALID_ARG), "timestamp is out of range", nil)
+      return
+    }
+    var out: UnsafeMutablePointer<CChar>?
+    let status = zcash_find_block_height(grpcUrl, seconds, &out)
+    settle(status, out, resolve: resolve, reject: reject)
+  }
+
+  // `network` and `ufvk` may be nil: the default network, and no payees.
+  @objc func transactionDetails(
+    _ grpcUrl: String,
+    requestsJson: String,
+    network: String?,
+    ufvk: String?,
+    resolver resolve: @escaping RCTPromiseResolveBlock,
+    rejecter reject: @escaping RCTPromiseRejectBlock
+  ) {
+    var out: UnsafeMutablePointer<CChar>?
+    let status = zcash_transaction_details(grpcUrl, requestsJson, network, ufvk, &out)
     settle(status, out, resolve: resolve, reject: reject)
   }
 

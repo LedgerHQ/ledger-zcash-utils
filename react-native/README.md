@@ -19,6 +19,18 @@ const address = await deriveOrchardAddress(ufvk); // Orchard address of account 
 const height = await chainTip(grpcUrl); // current chain tip, as a number
 ```
 
+### Block height and transaction details
+
+```ts
+import { findBlockHeight, transactionDetails } from "@ledgerhq/zcash-utils-react-native";
+
+const birthday = await findBlockHeight(grpcUrl, 1745000000); // latest block at or before this Unix time
+const details = await transactionDetails(grpcUrl, [{ txid, height, prevouts: [] }], "mainnet", ufvk);
+```
+
+- `findBlockHeight` takes Unix seconds as a whole number from 0 to 2^32 - 1; any other value rejects with `ZCASH_FFI_INVALID_ARG` before the engine is called.
+- `transactionDetails` returns one result per request, in request order, with the shapes of the Node binding (`TransactionDetailsRequest`, `TransactionDetailsResult`). The fee is absent when it cannot be established. Without `ufvk` there are no payees; without `network` the engine's default applies.
+
 ### Chunk scans
 
 ```ts
@@ -42,7 +54,7 @@ try {
 
 Failures reject with a `ZcashFfiError` whose `code` is one of `ZCASH_FFI_ERROR_CODES`: `ZCASH_FFI_UNAVAILABLE`, `ZCASH_FFI_NULL_ARG`, `ZCASH_FFI_INVALID_UTF8`, `ZCASH_FFI_ENGINE`, `ZCASH_FFI_PANIC`, `ZCASH_FFI_INTERIOR_NUL`, `ZCASH_FFI_INVALID_ARG`, `ZCASH_FFI_CANCELLED` or `ZCASH_FFI_UNKNOWN`. The codes follow `crates/zcash-ffi-mobile/include/zcash_ffi_mobile.h`; `src/native-parity.test.ts` fails when the header, the Kotlin module, the Swift module and the TypeScript list drift apart.
 
-The Kotlin module declares all eight native methods of the engine; the bridge exposes six of them to JavaScript (finding a block height and reading transaction details are not exposed yet). The class is `com.ledger.live.ZcashFfiModule` because the library registers its JNI methods on that exact class path; the Gradle namespace of this module is `com.ledger.zcashutils`, so it does not clash with the app's own.
+The bridge exposes every native method of the engine's read path to JavaScript; `src/native-parity.test.ts` also fails when a method of the TypeScript native interface is missing from the Kotlin module, the Swift module or the Objective-C declarations. The class is `com.ledger.live.ZcashFfiModule` because the library registers its JNI methods on that exact class path; the Gradle namespace of this module is `com.ledger.zcashutils`, so it does not clash with the app's own.
 
 ## Local procedure: use a local build in an app
 

@@ -13,7 +13,7 @@ import kotlinx.coroutines.launch
 // native methods on com/ledger/live/ZcashFfiModule from JNI_OnLoad.
 class ZcashFfiModule(
     reactContext: ReactApplicationContext,
-    // IO, not Default: chainTip blocks its thread until the network answers, and the
+    // IO, not Default: the network calls block their thread until the network answers, and the
     // Default pool is sized to the CPU count and shared by the whole app.
     coroutineDispatcher: CoroutineDispatcher = Dispatchers.IO,
     // Injectable so a host test can run `call` without the native library.
@@ -32,6 +32,32 @@ class ZcashFfiModule(
     @ReactMethod
     fun chainTip(grpcUrl: String, promise: Promise) {
         call(promise) { status -> nativeGetChainTip(grpcUrl, status) }
+    }
+
+    // A JS number arrives as a Double. A fraction is rejected here; the engine
+    // rejects a whole number outside the unsigned 32-bit range.
+    @ReactMethod
+    fun findBlockHeight(grpcUrl: String, timestamp: Double, promise: Promise) {
+        call(promise) { status ->
+            if (timestamp != Math.floor(timestamp) || timestamp.isInfinite()) {
+                status[0] = ZCASH_ERR_INVALID_ARG
+                "timestamp is out of range"
+            } else {
+                nativeFindBlockHeight(grpcUrl, timestamp.toLong(), status)
+            }
+        }
+    }
+
+    // `network` and `ufvk` may be null: the default network, and no payees.
+    @ReactMethod
+    fun transactionDetails(
+        grpcUrl: String,
+        requestsJson: String,
+        network: String?,
+        ufvk: String?,
+        promise: Promise
+    ) {
+        call(promise) { status -> nativeTransactionDetails(grpcUrl, requestsJson, network, ufvk, status) }
     }
 
     // A scan handle crosses the bridge as a decimal string: a JS number loses
