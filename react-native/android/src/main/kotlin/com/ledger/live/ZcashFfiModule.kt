@@ -4,6 +4,7 @@ import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -11,39 +12,89 @@ import kotlinx.coroutines.launch
 
 // The class name and package are fixed: libzcash_ffi_mobile.so registers its
 // native methods on com/ledger/live/ZcashFfiModule from JNI_OnLoad.
-class ZcashFfiModule(
+class ZcashFfiModule internal constructor(
     reactContext: ReactApplicationContext,
     // IO, not Default: the network calls block their thread until the network answers, and the
     // Default pool is sized to the CPU count and shared by the whole app.
     coroutineDispatcher: CoroutineDispatcher = Dispatchers.IO,
     // Injectable so a host test can run `call` without the native library.
-    private val isLibraryLoaded: () -> Boolean = { libraryLoaded }
+    private val isLibraryLoaded: () -> Boolean = { libraryLoaded },
+    // Injectable so a host test can run the bridge against a fake engine. The default
+    // calls the `external` methods below, which must stay on this class.
+    engine: Engine? = null
 ) : ReactContextBaseJavaModule(reactContext) {
 
+    // The engine calls the bridge makes, with the arguments it passes them.
+    internal interface Engine {
+        fun orchardAddressFromUfvk(ufvk: String, outStatus: IntArray): String?
+        fun getChainTip(grpcUrl: String, outStatus: IntArray): String?
+        fun findBlockHeight(grpcUrl: String, timestamp: Long, outStatus: IntArray): String?
+        fun transactionDetails(
+            grpcUrl: String,
+            requestsJson: String,
+            network: String?,
+            ufvk: String?,
+            outStatus: IntArray
+        ): String?
+        fun syncStart(paramsJson: String, outHandle: LongArray, outStatus: IntArray): String?
+        fun syncCancel(handle: Long)
+        fun syncFinish(handle: Long, outStatus: IntArray): String?
+        fun syncFree(handle: Long)
+    }
+
+    private inner class NativeEngine : Engine {
+        override fun orchardAddressFromUfvk(ufvk: String, outStatus: IntArray) =
+            nativeOrchardAddressFromUfvk(ufvk, outStatus)
+        override fun getChainTip(grpcUrl: String, outStatus: IntArray) = nativeGetChainTip(grpcUrl, outStatus)
+        override fun findBlockHeight(grpcUrl: String, timestamp: Long, outStatus: IntArray) =
+            nativeFindBlockHeight(grpcUrl, timestamp, outStatus)
+        override fun transactionDetails(
+            grpcUrl: String,
+            requestsJson: String,
+            network: String?,
+            ufvk: String?,
+            outStatus: IntArray
+        ) = nativeTransactionDetails(grpcUrl, requestsJson, network, ufvk, outStatus)
+        override fun syncStart(paramsJson: String, outHandle: LongArray, outStatus: IntArray) =
+            nativeSyncStart(paramsJson, outHandle, outStatus)
+        override fun syncCancel(handle: Long) = nativeSyncCancel(handle)
+        override fun syncFinish(handle: Long, outStatus: IntArray) = nativeSyncFinish(handle, outStatus)
+        override fun syncFree(handle: Long) = nativeSyncFree(handle)
+    }
+
+    // What the package calls: the IO dispatcher, the real library and engine.
+    constructor(reactContext: ReactApplicationContext) : this(reactContext, Dispatchers.IO)
+
+    private val engine: Engine = engine ?: NativeEngine()
+
     private val coroutineScope = CoroutineScope(coroutineDispatcher)
+
+    // Scans started through this module and not freed yet, released when React Native
+    // tears the module down: the next JS context has no copy of their handles.
+    private val liveHandles: MutableSet<Long> = ConcurrentHashMap.newKeySet()
 
     override fun getName() = NAME
 
     @ReactMethod
     fun deriveOrchardAddress(ufvk: String, promise: Promise) {
-        call(promise) { status -> nativeOrchardAddressFromUfvk(ufvk, status) }
+        call(promise) { status -> engine.orchardAddressFromUfvk(ufvk, status) }
     }
 
     @ReactMethod
     fun chainTip(grpcUrl: String, promise: Promise) {
-        call(promise) { status -> nativeGetChainTip(grpcUrl, status) }
+        call(promise) { status -> engine.getChainTip(grpcUrl, status) }
     }
 
-    // A JS number arrives as a Double. A fraction is rejected here; the engine
-    // rejects a whole number outside the unsigned 32-bit range.
+    // A JS number arrives as a Double: a fraction or a value outside the engine's
+    // unsigned 32-bit range is rejected rather than truncated, as on iOS.
     @ReactMethod
     fun findBlockHeight(grpcUrl: String, timestamp: Double, promise: Promise) {
         call(promise) { status ->
-            if (timestamp != Math.floor(timestamp) || timestamp.isInfinite()) {
+            if (timestamp != Math.floor(timestamp) || timestamp < 0 || timestamp > MAX_TIMESTAMP) {
                 status[0] = ZCASH_ERR_INVALID_ARG
                 "timestamp is out of range"
             } else {
-                nativeFindBlockHeight(grpcUrl, timestamp.toLong(), status)
+                engine.findBlockHeight(grpcUrl, timestamp.toLong(), status)
             }
         }
     }
@@ -57,7 +108,7 @@ class ZcashFfiModule(
         ufvk: String?,
         promise: Promise
     ) {
-        call(promise) { status -> nativeTransactionDetails(grpcUrl, requestsJson, network, ufvk, status) }
+        call(promise) { status -> engine.transactionDetails(grpcUrl, requestsJson, network, ufvk, status) }
     }
 
     // A scan handle crosses the bridge as a decimal string: a JS number loses
@@ -66,8 +117,13 @@ class ZcashFfiModule(
     fun syncStart(paramsJson: String, promise: Promise) {
         call(promise) { status ->
             val handle = LongArray(1)
-            val error = nativeSyncStart(paramsJson, handle, status)
-            if (status[0] == ZCASH_OK) handle[0].toULong().toString() else error
+            val error = engine.syncStart(paramsJson, handle, status)
+            if (status[0] == ZCASH_OK) {
+                liveHandles.add(handle[0])
+                handle[0].toULong().toString()
+            } else {
+                error
+            }
         }
     }
 
@@ -80,29 +136,47 @@ class ZcashFfiModule(
                 status[0] = ZCASH_ERR_INVALID_ARG
                 "invalid scan handle"
             } else {
-                nativeSyncFinish(id.toLong(), status)
+                engine.syncFinish(id.toLong(), status)
             }
         }
     }
 
     @ReactMethod
     fun syncCancel(handle: String) {
-        withHandle(handle) { nativeSyncCancel(it) }
+        withHandle(handle) { engine.syncCancel(it) }
     }
 
     @ReactMethod
     fun syncFree(handle: String) {
-        withHandle(handle) { nativeSyncFree(it) }
+        withHandle(handle) {
+            liveHandles.remove(it)
+            engine.syncFree(it)
+        }
+    }
+
+    // React Native calls this when the bridge goes away (a reload, or the app's
+    // React instance being destroyed). A scan the old JS context never freed would
+    // otherwise keep running until the process dies.
+    override fun invalidate() {
+        for (handle in liveHandles.toList()) {
+            liveHandles.remove(handle)
+            freeQuietly { engine.syncFree(handle) }
+        }
     }
 
     // Cancel and free never block and never fail: an unknown handle is a no-op.
     private fun withHandle(handle: String, action: (Long) -> Unit) {
         val id = handle.toULongOrNull() ?: return
+        freeQuietly { action(id.toLong()) }
+    }
+
+    private fun freeQuietly(action: () -> Unit) {
         if (!isLibraryLoaded()) return
         try {
-            action(id.toLong())
-        } catch (error: UnsatisfiedLinkError) {
-            // A build without the library: there is no scan to act on.
+            action()
+        } catch (error: Throwable) {
+            // A build without the library, or a failure the engine already reported:
+            // there is nothing to settle, and cancel and free must not throw.
         }
     }
 
@@ -121,6 +195,13 @@ class ZcashFfiModule(
                     invoke(status)
                 } catch (error: UnsatisfiedLinkError) {
                     promise.reject(CODE_UNAVAILABLE, MESSAGE_UNAVAILABLE)
+                    return@launch
+                } catch (error: Throwable) {
+                    // A Java exception from the JNI layer, or an OutOfMemoryError on a
+                    // large result: a failure returns to JS as a rejection, never as a
+                    // crash of the app or a promise that never settles. The detail is not
+                    // passed on, as above.
+                    promise.reject(CODE_UNKNOWN, MESSAGE_FAILED)
                     return@launch
                 }
 
@@ -168,6 +249,11 @@ class ZcashFfiModule(
         const val MESSAGE_UNAVAILABLE = "The Zcash native library is not linked into this build"
         const val ZCASH_OK = 0
         const val ZCASH_ERR_INVALID_ARG = -6
+        const val CODE_UNKNOWN = "ZCASH_FFI_UNKNOWN"
+        const val MESSAGE_FAILED = "Zcash FFI call failed"
+
+        // The engine takes the timestamp as an unsigned 32-bit number.
+        private const val MAX_TIMESTAMP = 4_294_967_295.0
 
         // Loaded on first use rather than at bridge start-up, so a launch that
         // never touches Zcash never maps the library.

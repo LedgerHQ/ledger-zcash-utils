@@ -8,6 +8,8 @@ export {
   type ZcashFfi,
   type ZcashFfiErrorCode,
   type ZcashFfiNativeModule,
+  type ZcashShieldedNote,
+  type ZcashShieldedTransaction,
   type ZcashSyncChunkResult,
   type ZcashSyncParams,
   type ZcashTransactionDetailsRequest,

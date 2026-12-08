@@ -68,12 +68,47 @@ export interface ZcashSyncParams {
   network?: "mainnet" | "testnet";
   orchardOnly?: boolean;
   maxRetries?: number;
+  /** Prints per-phase timing diagnostics to the engine's stderr. */
+  verbose?: boolean;
   knownNullifiers?: string[];
+}
+
+/** A decrypted note of the account, as the engine's ShieldedNote. Amounts are zatoshis. */
+export interface ZcashShieldedNote {
+  amount: number;
+  /** `"incoming"`, `"outgoing"` or `"internal"`. */
+  transferType: string;
+  memo: string;
+  /** `"sapling"`, `"orchard"` or `"ironwood"`. */
+  pool: string;
+  /** Orchard and Ironwood notes only, for spending: hex, and `position` as a decimal string. */
+  nullifier?: string;
+  rho?: string;
+  rseed?: string;
+  cmx?: string;
+  position?: string;
+  recipient?: string;
+  isSpent: boolean;
+}
+
+/** A transaction of the account found by a scan, as the engine's ShieldedTransaction. */
+export interface ZcashShieldedTransaction {
+  txid: string;
+  hex: string;
+  blockHeight: number;
+  blockHash: string;
+  blockTime: number;
+  fee: number;
+  transparentOut: number;
+  hasTransparentInputs: boolean;
+  saplingNotes: ZcashShieldedNote[];
+  orchardNotes: ZcashShieldedNote[];
+  ironwoodNotes: ZcashShieldedNote[];
 }
 
 /** What a finished chunk scan returns, as the engine's SyncChunkResult. */
 export interface ZcashSyncChunkResult {
-  transactions: unknown[];
+  transactions: ZcashShieldedTransaction[];
   stats: { blocksScanned: number; elapsedMs: number; spentKnownNullifiers: string[] };
 }
 

@@ -3,7 +3,7 @@ import React
 import ZcashFfiMobile
 
 @objc(ZcashFfiModule)
-final class ZcashFfiModule: NSObject, RCTBridgeModule {
+final class ZcashFfiModule: NSObject, RCTBridgeModule, RCTInvalidating {
   static func moduleName() -> String! { "ZcashFfiModule" }
 
   static func requiresMainQueueSetup() -> Bool { false }
@@ -17,6 +17,34 @@ final class ZcashFfiModule: NSObject, RCTBridgeModule {
     label: "com.ledger.live.zcash-ffi", qos: .userInitiated, attributes: .concurrent)
 
   @objc var methodQueue: DispatchQueue { queue }
+
+  // Scans started through this module and not freed yet, released when React Native
+  // tears the module down: the next JS context has no copy of their handles.
+  private let handlesLock = NSLock()
+  private var liveHandles = Set<ZcashSyncHandle>()
+
+  private func track(_ handle: ZcashSyncHandle) {
+    handlesLock.lock()
+    defer { handlesLock.unlock() }
+    liveHandles.insert(handle)
+  }
+
+  private func untrack(_ handle: ZcashSyncHandle) {
+    handlesLock.lock()
+    defer { handlesLock.unlock() }
+    liveHandles.remove(handle)
+  }
+
+  // React Native calls this when the bridge goes away (a reload, or the React
+  // instance being destroyed). A scan the old JS context never freed would otherwise
+  // keep running until the process dies.
+  @objc func invalidate() {
+    handlesLock.lock()
+    let handles = liveHandles
+    liveHandles.removeAll()
+    handlesLock.unlock()
+    for handle in handles { zcash_sync_free(handle) }
+  }
 
   // Codes follow zcash_ffi_mobile.h; an unlisted status becomes UNKNOWN.
   private func errorCode(for status: Int32) -> String {
@@ -118,6 +146,7 @@ final class ZcashFfiModule: NSObject, RCTBridgeModule {
     var error: UnsafeMutablePointer<CChar>?
     let status = zcash_sync_start(paramsJson, &handle, &error)
     if status == ZCASH_OK {
+      track(handle)
       resolve(String(handle))
     } else {
       settle(status, error, resolve: resolve, reject: reject)
@@ -145,6 +174,9 @@ final class ZcashFfiModule: NSObject, RCTBridgeModule {
   }
 
   @objc func syncFree(_ handle: String) {
-    if let id = UInt64(handle) { zcash_sync_free(id) }
+    if let id = UInt64(handle) {
+      untrack(id)
+      zcash_sync_free(id)
+    }
   }
 }

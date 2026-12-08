@@ -28,7 +28,7 @@ const birthday = await findBlockHeight(grpcUrl, 1745000000); // latest block at 
 const details = await transactionDetails(grpcUrl, [{ txid, height, prevouts: [] }], "mainnet", ufvk);
 ```
 
-- `findBlockHeight` takes Unix seconds as a whole number from 0 to 2^32 - 1; any other value rejects with `ZCASH_FFI_INVALID_ARG` before the engine is called.
+- `findBlockHeight` takes Unix seconds as a whole number from 0 to 2^32 - 1; any other value rejects with `ZCASH_FFI_INVALID_ARG` before the engine is called, in the TypeScript client and again in each native module.
 - `transactionDetails` returns one result per request, in request order, with the shapes of the Node binding (`TransactionDetailsRequest`, `TransactionDetailsResult`). The fee is absent when it cannot be established. Without `ufvk` there are no payees; without `network` the engine's default applies.
 
 ### Chunk scans
@@ -44,17 +44,20 @@ try {
 }
 ```
 
-- One handle scans one chunk, `startHeight` to `endHeight` inclusive. The parameters and the result have the shapes of the Node binding (`SyncParams`, `SyncChunkResult`).
+- One handle scans one chunk, `startHeight` to `endHeight` inclusive. The parameters and the result have the shapes of the Node binding (`SyncParams`, and the `ShieldedTransaction` list and `SyncStats` of a finished stream), typed as `ZcashSyncParams` and `ZcashSyncChunkResult`.
 - `syncFinish` waits off the JS thread and is called once per handle; a second call rejects with `ZCASH_FFI_INVALID_ARG`.
 - `syncCancel(handle)` stops the scan. `syncFinish` then rejects with `ZCASH_FFI_CANCELLED` and returns no partial result.
 - `syncFree(handle)` releases the handle, aborting the scan if it still runs. Call it after a finish or a cancel. Neither cancel nor free throws.
 - The handle is a decimal string: the engine's handle is an unsigned 64-bit number, which a JavaScript number cannot hold exactly. Treat it as an opaque token.
+- A handle lives until `syncFree`, or until React Native tears the module down (a JS reload, or the React instance being destroyed): the module then frees every scan it started that JavaScript did not free, since the new JS context has no copy of those handles.
 
 `isZcashFfiAvailable()` is `false` when the native module is not linked. On Android the module is always registered, so `true` does not promise that a call succeeds: a build without the library rejects with `ZCASH_FFI_UNAVAILABLE`.
 
+A failure always comes back as a rejected promise, never as a crash: on Android an unexpected error from a native call (a JNI exception, an out-of-memory error on a large result) rejects with `ZCASH_FFI_UNKNOWN`.
+
 Failures reject with a `ZcashFfiError` whose `code` is one of `ZCASH_FFI_ERROR_CODES`: `ZCASH_FFI_UNAVAILABLE`, `ZCASH_FFI_NULL_ARG`, `ZCASH_FFI_INVALID_UTF8`, `ZCASH_FFI_ENGINE`, `ZCASH_FFI_PANIC`, `ZCASH_FFI_INTERIOR_NUL`, `ZCASH_FFI_INVALID_ARG`, `ZCASH_FFI_CANCELLED` or `ZCASH_FFI_UNKNOWN`. The codes follow `crates/zcash-ffi-mobile/include/zcash_ffi_mobile.h`; `src/native-parity.test.ts` fails when the header, the Kotlin module, the Swift module and the TypeScript list drift apart.
 
-The bridge exposes every native method of the engine's read path to JavaScript; `src/native-parity.test.ts` also fails when a method of the TypeScript native interface is missing from the Kotlin module, the Swift module or the Objective-C declarations. The class is `com.ledger.live.ZcashFfiModule` because the library registers its JNI methods on that exact class path; the Gradle namespace of this module is `com.ledger.zcashutils`, so it does not clash with the app's own.
+The bridge exposes every native method of the engine's read path to JavaScript; `src/native-parity.test.ts` also fails when a method of the TypeScript native interface is missing from the Kotlin module, the Swift module or the Objective-C declarations, or when an Objective-C selector's labels differ from the Swift method's. The class is `com.ledger.live.ZcashFfiModule` because the library registers its JNI methods on that exact class path; the Gradle namespace of this module is `com.ledger.zcashutils`, so it does not clash with the app's own.
 
 ## Local procedure: use a local build in an app
 
