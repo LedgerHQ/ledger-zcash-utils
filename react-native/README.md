@@ -19,11 +19,30 @@ const address = await deriveOrchardAddress(ufvk); // Orchard address of account 
 const height = await chainTip(grpcUrl); // current chain tip, as a number
 ```
 
+### Chunk scans
+
+```ts
+import { syncCancel, syncFinish, syncFree, syncStart } from "@ledgerhq/zcash-utils-react-native";
+
+const handle = await syncStart({ grpcUrl, viewingKey: ufvk, startHeight, endHeight, network: "mainnet" });
+try {
+  const { transactions, stats } = await syncFinish(handle); // waits for this chunk's scan
+} finally {
+  syncFree(handle);
+}
+```
+
+- One handle scans one chunk, `startHeight` to `endHeight` inclusive. The parameters and the result have the shapes of the Node binding (`SyncParams`, `SyncChunkResult`).
+- `syncFinish` waits off the JS thread and is called once per handle; a second call rejects with `ZCASH_FFI_INVALID_ARG`.
+- `syncCancel(handle)` stops the scan. `syncFinish` then rejects with `ZCASH_FFI_CANCELLED` and returns no partial result.
+- `syncFree(handle)` releases the handle, aborting the scan if it still runs. Call it after a finish or a cancel. Neither cancel nor free throws.
+- The handle is a decimal string: the engine's handle is an unsigned 64-bit number, which a JavaScript number cannot hold exactly. Treat it as an opaque token.
+
 `isZcashFfiAvailable()` is `false` when the native module is not linked. On Android the module is always registered, so `true` does not promise that a call succeeds: a build without the library rejects with `ZCASH_FFI_UNAVAILABLE`.
 
 Failures reject with a `ZcashFfiError` whose `code` is one of `ZCASH_FFI_ERROR_CODES`: `ZCASH_FFI_UNAVAILABLE`, `ZCASH_FFI_NULL_ARG`, `ZCASH_FFI_INVALID_UTF8`, `ZCASH_FFI_ENGINE`, `ZCASH_FFI_PANIC`, `ZCASH_FFI_INTERIOR_NUL`, `ZCASH_FFI_INVALID_ARG`, `ZCASH_FFI_CANCELLED` or `ZCASH_FFI_UNKNOWN`. The codes follow `crates/zcash-ffi-mobile/include/zcash_ffi_mobile.h`; `src/native-parity.test.ts` fails when the header, the Kotlin module, the Swift module and the TypeScript list drift apart.
 
-The Kotlin module declares all eight native methods of the engine but the bridge exposes two to JavaScript. The class is `com.ledger.live.ZcashFfiModule` because the library registers its JNI methods on that exact class path; the Gradle namespace of this module is `com.ledger.zcashutils`, so it does not clash with the app's own.
+The Kotlin module declares all eight native methods of the engine; the bridge exposes six of them to JavaScript (finding a block height and reading transaction details are not exposed yet). The class is `com.ledger.live.ZcashFfiModule` because the library registers its JNI methods on that exact class path; the Gradle namespace of this module is `com.ledger.zcashutils`, so it does not clash with the app's own.
 
 ## Local procedure: use a local build in an app
 

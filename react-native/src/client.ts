@@ -25,12 +25,41 @@ export class ZcashFfiError extends Error {
 export interface ZcashFfiNativeModule {
   deriveOrchardAddress(ufvk: string): Promise<string>;
   chainTip(grpcUrl: string): Promise<string>;
+  syncStart(paramsJson: string): Promise<string>;
+  syncFinish(handle: string): Promise<string>;
+  syncCancel(handle: string): void;
+  syncFree(handle: string): void;
+}
+
+/** One chunk scan, as the engine's SyncParams. Heights are inclusive. */
+export interface ZcashSyncParams {
+  grpcUrl: string;
+  viewingKey: string;
+  startHeight: number;
+  endHeight: number;
+  network?: "mainnet" | "testnet";
+  orchardOnly?: boolean;
+  maxRetries?: number;
+  knownNullifiers?: string[];
+}
+
+/** What a finished chunk scan returns, as the engine's SyncChunkResult. */
+export interface ZcashSyncChunkResult {
+  transactions: unknown[];
+  stats: { blocksScanned: number; elapsedMs: number; spentKnownNullifiers: string[] };
 }
 
 export interface ZcashFfi {
   isZcashFfiAvailable(): boolean;
   deriveOrchardAddress(ufvk: string): Promise<string>;
   chainTip(grpcUrl: string): Promise<number>;
+  /** Starts a chunk scan in the background and resolves with its handle. */
+  syncStart(params: ZcashSyncParams): Promise<string>;
+  /** Waits for the scan; rejects with ZCASH_FFI_CANCELLED after a cancel. Call once per handle. */
+  syncFinish(handle: string): Promise<ZcashSyncChunkResult>;
+  syncCancel(handle: string): void;
+  /** Releases the handle, aborting the scan if it still runs. */
+  syncFree(handle: string): void;
 }
 
 function isKnownCode(code: unknown): code is ZcashFfiErrorCode {
@@ -68,5 +97,10 @@ export function createZcashFfi(nativeModule: ZcashFfiNativeModule | null): Zcash
         }
         return tip;
       }),
+    syncStart: params => callNative(module => module.syncStart(JSON.stringify(params))),
+    syncFinish: handle =>
+      callNative(async module => JSON.parse(await module.syncFinish(handle)) as ZcashSyncChunkResult),
+    syncCancel: handle => nativeModule?.syncCancel(handle),
+    syncFree: handle => nativeModule?.syncFree(handle),
   };
 }

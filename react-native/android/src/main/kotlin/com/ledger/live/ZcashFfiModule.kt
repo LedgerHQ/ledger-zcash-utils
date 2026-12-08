@@ -34,6 +34,52 @@ class ZcashFfiModule(
         call(promise) { status -> nativeGetChainTip(grpcUrl, status) }
     }
 
+    // A scan handle crosses the bridge as a decimal string: a JS number loses
+    // precision above 2^53, and the handle is an unsigned 64-bit number.
+    @ReactMethod
+    fun syncStart(paramsJson: String, promise: Promise) {
+        call(promise) { status ->
+            val handle = LongArray(1)
+            val error = nativeSyncStart(paramsJson, handle, status)
+            if (status[0] == ZCASH_OK) handle[0].toULong().toString() else error
+        }
+    }
+
+    // Blocks until the scan ends, on the module's IO dispatcher.
+    @ReactMethod
+    fun syncFinish(handle: String, promise: Promise) {
+        call(promise) { status ->
+            val id = handle.toULongOrNull()
+            if (id == null) {
+                status[0] = ZCASH_ERR_INVALID_ARG
+                "invalid scan handle"
+            } else {
+                nativeSyncFinish(id.toLong(), status)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun syncCancel(handle: String) {
+        withHandle(handle) { nativeSyncCancel(it) }
+    }
+
+    @ReactMethod
+    fun syncFree(handle: String) {
+        withHandle(handle) { nativeSyncFree(it) }
+    }
+
+    // Cancel and free never block and never fail: an unknown handle is a no-op.
+    private fun withHandle(handle: String, action: (Long) -> Unit) {
+        val id = handle.toULongOrNull() ?: return
+        if (!isLibraryLoaded()) return
+        try {
+            action(id.toLong())
+        } catch (error: UnsatisfiedLinkError) {
+            // A build without the library: there is no scan to act on.
+        }
+    }
+
     // Never log an argument or a failure detail: a viewing key exposes the
     // account's whole history.
     internal fun call(promise: Promise, invoke: (IntArray) -> String?) {
@@ -95,6 +141,7 @@ class ZcashFfiModule(
         const val CODE_UNAVAILABLE = "ZCASH_FFI_UNAVAILABLE"
         const val MESSAGE_UNAVAILABLE = "The Zcash native library is not linked into this build"
         const val ZCASH_OK = 0
+        const val ZCASH_ERR_INVALID_ARG = -6
 
         // Loaded on first use rather than at bridge start-up, so a launch that
         // never touches Zcash never maps the library.

@@ -8,6 +8,8 @@ export {
   type ZcashFfi,
   type ZcashFfiErrorCode,
   type ZcashFfiNativeModule,
+  type ZcashSyncChunkResult,
+  type ZcashSyncParams,
 } from "./client";
 
 const api = createZcashFfi((NativeModules.ZcashFfiModule as ZcashFfiNativeModule) ?? null);
@@ -15,3 +17,7 @@ const api = createZcashFfi((NativeModules.ZcashFfiModule as ZcashFfiNativeModule
 export const isZcashFfiAvailable = api.isZcashFfiAvailable;
 export const deriveOrchardAddress = api.deriveOrchardAddress;
 export const chainTip = api.chainTip;
+export const syncStart = api.syncStart;
+export const syncFinish = api.syncFinish;
+export const syncCancel = api.syncCancel;
+export const syncFree = api.syncFree;

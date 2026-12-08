@@ -10,4 +10,16 @@ RCT_EXTERN_METHOD(chainTip:(NSString *)grpcUrl
                   resolver:(RCTPromiseResolveBlock)resolve
                   rejecter:(RCTPromiseRejectBlock)reject)
 
+RCT_EXTERN_METHOD(syncStart:(NSString *)paramsJson
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
+
+RCT_EXTERN_METHOD(syncFinish:(NSString *)handle
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
+
+RCT_EXTERN_METHOD(syncCancel:(NSString *)handle)
+
+RCT_EXTERN_METHOD(syncFree:(NSString *)handle)
+
 @end

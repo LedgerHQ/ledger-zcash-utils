@@ -75,4 +75,45 @@ final class ZcashFfiModule: NSObject, RCTBridgeModule {
     let status = zcash_get_chain_tip(grpcUrl, &out)
     settle(status, out, resolve: resolve, reject: reject)
   }
+
+  // A scan handle crosses the bridge as a decimal string: a JS number loses
+  // precision above 2^53, and the handle is an unsigned 64-bit number.
+  @objc func syncStart(
+    _ paramsJson: String,
+    resolver resolve: @escaping RCTPromiseResolveBlock,
+    rejecter reject: @escaping RCTPromiseRejectBlock
+  ) {
+    var handle: ZcashSyncHandle = 0
+    var error: UnsafeMutablePointer<CChar>?
+    let status = zcash_sync_start(paramsJson, &handle, &error)
+    if status == ZCASH_OK {
+      resolve(String(handle))
+    } else {
+      settle(status, error, resolve: resolve, reject: reject)
+    }
+  }
+
+  // Blocks until the scan ends, on the module's concurrent queue.
+  @objc func syncFinish(
+    _ handle: String,
+    resolver resolve: @escaping RCTPromiseResolveBlock,
+    rejecter reject: @escaping RCTPromiseRejectBlock
+  ) {
+    guard let id = UInt64(handle) else {
+      reject(errorCode(for: ZCASH_ERR_INVALID_ARG), "invalid scan handle", nil)
+      return
+    }
+    var out: UnsafeMutablePointer<CChar>?
+    let status = zcash_sync_finish(id, &out)
+    settle(status, out, resolve: resolve, reject: reject)
+  }
+
+  // Cancel and free never block and never fail: an unknown handle is a no-op.
+  @objc func syncCancel(_ handle: String) {
+    if let id = UInt64(handle) { zcash_sync_cancel(id) }
+  }
+
+  @objc func syncFree(_ handle: String) {
+    if let id = UInt64(handle) { zcash_sync_free(id) }
+  }
 }
