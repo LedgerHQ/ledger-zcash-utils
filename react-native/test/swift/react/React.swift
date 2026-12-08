@@ -10,3 +10,7 @@ public typealias RCTPromiseRejectBlock = (String?, String?, Error?) -> Void
   static func requiresMainQueueSetup() -> Bool
   var methodQueue: DispatchQueue { get }
 }
+
+@objc public protocol RCTInvalidating: NSObjectProtocol {
+  func invalidate()
+}

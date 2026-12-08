@@ -228,6 +228,31 @@ check(outcome.rejectedCode == "ZCASH_FFI_INVALID_ARG", "a refused request maps i
 check(outcome.rejectedMessage == "requests_json is not valid JSON", "a refused request carries the engine message")
 check(fake_ffi_live_strings() == 0, "a refused request frees the engine message")
 
+// Teardown frees the scans this module started and JS never freed, once.
+resetAll()
+let torn = ZcashFfiModule()
+fake_ffi_script(0, nil)
+for handle: UInt64 in [5, 6] {
+  fake_ffi_script_handle(handle)
+  torn.syncStart("{}", resolver: { _ in }, rejecter: { _, _, _ in })
+}
+torn.syncFree("5")
+check(fake_ffi_handle_free_count() == 1, "syncFree frees its handle")
+torn.invalidate()
+check(fake_ffi_handle_free_count() == 2 && fake_ffi_last_handle() == 6, "invalidate frees only the unfreed scan, got count \(fake_ffi_handle_free_count()), last \(fake_ffi_last_handle())")
+torn.invalidate()
+check(fake_ffi_handle_free_count() == 2, "a second invalidate frees nothing")
+
+// A refused start leaves nothing to free at teardown.
+resetAll()
+let refused = ZcashFfiModule()
+fake_ffi_script(-6, "refused")
+fake_ffi_script_handle(9)
+refused.syncStart("{}", resolver: { _ in }, rejecter: { _, _, _ in })
+refused.invalidate()
+check(fake_ffi_handle_free_count() == 0, "invalidate ignores a refused start")
+check(fake_ffi_live_strings() == 0, "a refused start frees its message")
+
 if failures > 0 {
   print("\(failures) check(s) failed")
   exit(1)
