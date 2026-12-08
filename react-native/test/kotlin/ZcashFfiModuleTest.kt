@@ -120,6 +120,42 @@ fun main() {
     module().deriveOrchardAddress("ufvk", recorder)
     check(recorder.rejectedCode == "ZCASH_FFI_UNAVAILABLE", "the default loader rejects with UNAVAILABLE on a host, got ${recorder.rejectedCode}")
 
+    // Scans. A handle that is not an unsigned 64-bit number is refused before any native call.
+    for (bad in listOf("abc", "-1", "", "18446744073709551616")) {
+        recorder = Recorder()
+        module { true }.syncFinish(bad, recorder)
+        check(recorder.rejectedCode == "ZCASH_FFI_INVALID_ARG", "syncFinish(\"$bad\") rejects with INVALID_ARG, got ${recorder.rejectedCode}")
+        check(recorder.rejectedMessage == "invalid scan handle", "syncFinish(\"$bad\") says the handle is invalid, got ${recorder.rejectedMessage}")
+        check(recorder.calls == 1, "syncFinish(\"$bad\") settles once")
+    }
+
+    // A valid handle, the largest one included, goes to the native call: absent on a host.
+    for (handle in listOf("42", "18446744073709551615")) {
+        recorder = Recorder()
+        module { true }.syncFinish(handle, recorder)
+        check(recorder.rejectedCode == "ZCASH_FFI_UNAVAILABLE", "syncFinish(\"$handle\") reaches the native call, got ${recorder.rejectedCode}")
+    }
+    recorder = Recorder()
+    module { true }.syncStart("{}", recorder)
+    check(recorder.rejectedCode == "ZCASH_FFI_UNAVAILABLE", "syncStart reaches the native call, got ${recorder.rejectedCode}")
+
+    // Without the library, the scan calls reject with UNAVAILABLE as the other calls do.
+    recorder = Recorder()
+    module { false }.syncStart("{}", recorder)
+    check(recorder.rejectedCode == "ZCASH_FFI_UNAVAILABLE", "syncStart without the library rejects with UNAVAILABLE")
+
+    // Cancel and free never throw: an invalid handle, a missing library or a missing symbol.
+    var threw: Throwable? = null
+    try {
+        module { true }.syncCancel("42")
+        module { true }.syncFree("18446744073709551615")
+        module { true }.syncCancel("not a handle")
+        module { false }.syncFree("7")
+    } catch (error: Throwable) {
+        threw = error
+    }
+    check(threw == null, "cancel and free never throw, got $threw")
+
     if (failures > 0) {
         println("$failures check(s) failed")
         kotlin.system.exitProcess(1)

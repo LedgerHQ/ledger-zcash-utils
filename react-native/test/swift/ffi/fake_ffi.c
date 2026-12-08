@@ -60,3 +60,58 @@ void zcash_string_free(char *s) {
   live_strings--;
   free(s);
 }
+
+// Scan calls. A successful start hands out the scripted handle; a failed one, like
+// finish, answers with the scripted status and string. Cancel and free are counted.
+static ZcashSyncHandle scripted_handle = 0;
+static ZcashSyncHandle last_handle = 0;
+static int cancel_count = 0;
+static int handle_free_count = 0;
+
+void fake_ffi_script_handle(uint64_t handle) { scripted_handle = handle; }
+uint64_t fake_ffi_last_handle(void) { return last_handle; }
+int fake_ffi_cancel_count(void) { return cancel_count; }
+int fake_ffi_handle_free_count(void) { return handle_free_count; }
+
+void fake_ffi_reset_sync(void) {
+  scripted_handle = 0;
+  last_handle = 0;
+  cancel_count = 0;
+  handle_free_count = 0;
+}
+
+int zcash_sync_start(const char *params_json, ZcashSyncHandle *out_handle, char **out_error) {
+  last_function = "zcash_sync_start";
+  strncpy(last_arg, params_json ? params_json : "", sizeof(last_arg) - 1);
+  last_arg[sizeof(last_arg) - 1] = 0;
+  if (params_json == NULL || out_handle == NULL || out_error == NULL) return ZCASH_ERR_NULL_ARG;
+  if (scripted_status == ZCASH_OK) {
+    *out_handle = scripted_handle;
+    return ZCASH_OK;
+  }
+  *out_handle = 0;
+  *out_error = strdup(scripted_out ? scripted_out : "");
+  live_strings++;
+  return scripted_status;
+}
+
+int zcash_sync_finish(ZcashSyncHandle handle, char **out) {
+  last_function = "zcash_sync_finish";
+  last_handle = handle;
+  if (out == NULL) return ZCASH_ERR_NULL_ARG;
+  *out = scripted_out ? strdup(scripted_out) : NULL;
+  if (*out) live_strings++;
+  return scripted_status;
+}
+
+void zcash_sync_cancel(ZcashSyncHandle handle) {
+  last_function = "zcash_sync_cancel";
+  last_handle = handle;
+  cancel_count++;
+}
+
+void zcash_sync_free(ZcashSyncHandle handle) {
+  last_function = "zcash_sync_free";
+  last_handle = handle;
+  handle_free_count++;
+}

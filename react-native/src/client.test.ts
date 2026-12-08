@@ -7,9 +7,10 @@ const ADDRESS = "u1u2h4ce7e2cn3z4nzur95muq2dl4da9x8h8kdp2l80gm9nl9raj8zzpx79ycjn
 const INDEXER_URL = "https://zec-indexer.coin.ledger.com";
 
 const never = () => Promise.reject(new Error("unexpected call"));
+const noSync = { syncStart: never, syncFinish: never, syncCancel: () => {}, syncFree: () => {} };
 
 function failing(rejection: unknown) {
-  return { deriveOrchardAddress: () => Promise.reject(rejection), chainTip: never };
+  return { ...noSync, deriveOrchardAddress: () => Promise.reject(rejection), chainTip: never };
 }
 
 describe("isZcashFfiAvailable", () => {
@@ -18,7 +19,7 @@ describe("isZcashFfiAvailable", () => {
   });
 
   it("is true once the native module is present", () => {
-    const ffi = createZcashFfi({ deriveOrchardAddress: never, chainTip: never });
+    const ffi = createZcashFfi({ ...noSync, deriveOrchardAddress: never, chainTip: never });
     assert.equal(ffi.isZcashFfiAvailable(), true);
   });
 });
@@ -26,7 +27,7 @@ describe("isZcashFfiAvailable", () => {
 describe("deriveOrchardAddress", () => {
   it("returns the address from the native module and forwards the argument", async () => {
     const calls: string[] = [];
-    const ffi = createZcashFfi({
+    const ffi = createZcashFfi({ ...noSync,
       deriveOrchardAddress: async ufvk => {
         calls.push(ufvk);
         return ADDRESS;
@@ -86,7 +87,7 @@ describe("deriveOrchardAddress", () => {
 describe("chainTip", () => {
   function withTip(value: string) {
     const calls: string[] = [];
-    const ffi = createZcashFfi({
+    const ffi = createZcashFfi({ ...noSync,
       deriveOrchardAddress: never,
       chainTip: async url => {
         calls.push(url);
@@ -110,7 +111,7 @@ describe("chainTip", () => {
 
   it("keeps the code of a network failure", async () => {
     const rejection = Object.assign(new Error("connection refused"), { code: "ZCASH_FFI_ENGINE" });
-    const ffi = createZcashFfi({ deriveOrchardAddress: never, chainTip: () => Promise.reject(rejection) });
+    const ffi = createZcashFfi({ ...noSync, deriveOrchardAddress: never, chainTip: () => Promise.reject(rejection) });
     await assert.rejects(ffi.chainTip(INDEXER_URL), {
       code: "ZCASH_FFI_ENGINE",
       message: "connection refused",
@@ -122,5 +123,71 @@ describe("chainTip", () => {
       code: "ZCASH_FFI_UNKNOWN",
       message: "Zcash FFI returned a non-numeric chain tip",
     });
+  });
+});
+
+describe("chunk scans", () => {
+  const params = {
+    grpcUrl: INDEXER_URL,
+    viewingKey: UFVK,
+    startHeight: 3_000_000,
+    endHeight: 3_004_999,
+    network: "mainnet" as const,
+  };
+  const base = { deriveOrchardAddress: never, chainTip: never };
+
+  it("starts a scan with the parameters as JSON and returns the handle unchanged", async () => {
+    const sent: string[] = [];
+    const ffi = createZcashFfi({
+      ...base,
+      ...noSync,
+      syncStart: async json => {
+        sent.push(json);
+        return "18446744073709551615";
+      },
+    });
+    assert.equal(await ffi.syncStart(params), "18446744073709551615");
+    assert.deepEqual(sent.map(json => JSON.parse(json)), [params]);
+  });
+
+  it("parses the finished scan's result and passes the handle through", async () => {
+    const handles: string[] = [];
+    const result = { transactions: [{ txid: "ab" }], stats: { blocksScanned: 5000, elapsedMs: 12.5, spentKnownNullifiers: [] } };
+    const ffi = createZcashFfi({
+      ...base,
+      ...noSync,
+      syncFinish: async handle => {
+        handles.push(handle);
+        return JSON.stringify(result);
+      },
+    });
+    assert.deepEqual(await ffi.syncFinish("42"), result);
+    assert.deepEqual(handles, ["42"]);
+  });
+
+  it("keeps the CANCELLED code of a cancelled scan", async () => {
+    const rejection = Object.assign(new Error("scan cancelled"), { code: "ZCASH_FFI_CANCELLED" });
+    const ffi = createZcashFfi({ ...base, ...noSync, syncFinish: () => Promise.reject(rejection) });
+    await assert.rejects(ffi.syncFinish("42"), { name: "ZcashFfiError", code: "ZCASH_FFI_CANCELLED" });
+  });
+
+  it("rejects a start with UNAVAILABLE when the build links no native module", async () => {
+    await assert.rejects(createZcashFfi(null).syncStart(params), { code: "ZCASH_FFI_UNAVAILABLE" });
+    await assert.rejects(createZcashFfi(null).syncFinish("42"), { code: "ZCASH_FFI_UNAVAILABLE" });
+  });
+
+  it("forwards cancel and free, and makes both no-ops without a native module", () => {
+    const calls: string[] = [];
+    const ffi = createZcashFfi({
+      ...base,
+      ...noSync,
+      syncCancel: handle => calls.push(`cancel ${handle}`),
+      syncFree: handle => calls.push(`free ${handle}`),
+    });
+    ffi.syncCancel("42");
+    ffi.syncFree("42");
+    assert.deepEqual(calls, ["cancel 42", "free 42"]);
+    assert.doesNotThrow(() => createZcashFfi(null).syncCancel("42"));
+    assert.doesNotThrow(() => createZcashFfi(null).syncFree("42"));
   });
 });

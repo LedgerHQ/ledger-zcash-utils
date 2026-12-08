@@ -96,6 +96,79 @@ fake_ffi_script(0, nil)
 outcome = deriveAddress("k")
 check(outcome.resolved == nil && outcome.rejectedCode != nil, "status OK without an output rejects instead of resolving")
 
+// Scans. A handle crosses the bridge as a decimal string, because it is an unsigned
+// 64-bit number that a JS number cannot hold exactly.
+func resetAll() {
+  fake_ffi_reset()
+  fake_ffi_reset_sync()
+}
+
+func syncStart(_ params: String) -> Outcome {
+  call { module, resolve, reject in module.syncStart(params, resolver: resolve, rejecter: reject) }
+}
+
+func syncFinish(_ handle: String) -> Outcome {
+  call { module, resolve, reject in module.syncFinish(handle, resolver: resolve, rejecter: reject) }
+}
+
+// A started scan resolves with its handle and passes the parameters through untouched.
+resetAll()
+fake_ffi_script(0, nil)
+fake_ffi_script_handle(42)
+outcome = syncStart("{\"startHeight\":1}")
+check(outcome.resolved == "42", "syncStart resolves with the handle as a string, got \(String(describing: outcome.resolved))")
+check(lastFunction() == "zcash_sync_start", "syncStart calls the scan start, got \(lastFunction())")
+check(lastArgument() == "{\"startHeight\":1}", "syncStart passes the parameters through, got \(lastArgument())")
+check(fake_ffi_live_strings() == 0, "a started scan leaks no engine string")
+
+// The largest handle survives the bridge.
+resetAll()
+fake_ffi_script(0, nil)
+fake_ffi_script_handle(UInt64.max)
+outcome = syncStart("{}")
+check(outcome.resolved == "18446744073709551615", "a 64-bit handle is kept exactly, got \(String(describing: outcome.resolved))")
+
+// A refused start rejects with the engine's code and message, and frees the message.
+resetAll()
+fake_ffi_script(-6, "end before start")
+outcome = syncStart("{}")
+check(outcome.rejectedCode == "ZCASH_FFI_INVALID_ARG", "a refused start maps its status, got \(String(describing: outcome.rejectedCode))")
+check(outcome.rejectedMessage == "end before start", "a refused start carries the engine message")
+check(fake_ffi_free_count() == 1 && fake_ffi_live_strings() == 0, "a refused start frees the engine message once")
+
+// A finished scan resolves with the engine's result for the parsed handle.
+resetAll()
+fake_ffi_script(0, "{\"transactions\":[],\"stats\":{}}")
+outcome = syncFinish("18446744073709551615")
+check(outcome.resolved == "{\"transactions\":[],\"stats\":{}}", "syncFinish resolves with the engine result")
+check(fake_ffi_last_handle() == UInt64.max, "syncFinish passes the parsed handle, got \(fake_ffi_last_handle())")
+check(fake_ffi_live_strings() == 0, "a finished scan leaks no engine string")
+
+// A cancelled scan rejects with CANCELLED.
+resetAll()
+fake_ffi_script(-7, "scan cancelled")
+outcome = syncFinish("42")
+check(outcome.rejectedCode == "ZCASH_FFI_CANCELLED", "a cancelled scan rejects with CANCELLED, got \(String(describing: outcome.rejectedCode))")
+
+// A handle that is not an unsigned number never reaches the engine.
+for bad in ["abc", "-1", "", "18446744073709551616"] {
+  resetAll()
+  fake_ffi_script(0, "never")
+  outcome = syncFinish(bad)
+  check(outcome.rejectedCode == "ZCASH_FFI_INVALID_ARG", "syncFinish(\"\(bad)\") rejects with INVALID_ARG, got \(String(describing: outcome.rejectedCode))")
+  check(lastFunction() == "", "syncFinish(\"\(bad)\") does not call the engine")
+}
+
+// Cancel and free forward a valid handle and ignore anything else.
+resetAll()
+ZcashFfiModule().syncCancel("42")
+check(fake_ffi_cancel_count() == 1 && fake_ffi_last_handle() == 42, "syncCancel forwards the handle")
+ZcashFfiModule().syncFree("7")
+check(fake_ffi_handle_free_count() == 1 && fake_ffi_last_handle() == 7, "syncFree forwards the handle")
+ZcashFfiModule().syncCancel("not a handle")
+ZcashFfiModule().syncFree("-3")
+check(fake_ffi_cancel_count() == 1 && fake_ffi_handle_free_count() == 1, "cancel and free ignore an invalid handle")
+
 if failures > 0 {
   print("\(failures) check(s) failed")
   exit(1)
