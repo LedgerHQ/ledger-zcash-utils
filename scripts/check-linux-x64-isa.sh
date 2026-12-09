@@ -8,35 +8,43 @@
 # Hand-written CPUID-dispatched perlasm objects (`*-elf.o` from `ring`) are
 # skipped because their instructions are guarded at runtime by `cpuid`/`xgetbv`.
 #
-#   ./scripts/check-linux-x64-isa.sh <cargo-release-build-dir>
+#   ./scripts/check-linux-x64-isa.sh <cargo-target-dir>
 set -euo pipefail
 
-build_dir="${1:?usage: check-linux-x64-isa.sh <cargo-release-build-dir>}"
+target_dir="${1:?usage: check-linux-x64-isa.sh <cargo-target-dir>}"
 
-if [[ ! -d "$build_dir" ]]; then
-  echo "::error::build directory not found: $build_dir" >&2
+if [[ ! -d "$target_dir" ]]; then
+  echo "::error::target directory not found: $target_dir" >&2
   exit 1
 fi
 
-python3 - "$build_dir" <<'PY'
+python3 - "$target_dir" <<'PY'
 import glob
 import os
 import re
 import subprocess
 import sys
 
-build_dir = sys.argv[1]
-all_archives = sorted(glob.glob(os.path.join(build_dir, "*", "out", "*.a")))
+target_dir = sys.argv[1]
+all_archives = sorted(glob.glob(os.path.join(target_dir, "**", "*.a"), recursive=True))
+release_archives = [p for p in all_archives if f"{os.sep}release{os.sep}" in p]
+if release_archives:
+    all_archives = release_archives
 
 if not all_archives:
-    print(f"::error::no static libraries found under {build_dir}/*/out/*.a", file=sys.stderr)
+    entries = sorted(os.listdir(target_dir))
+    print(
+        f"::error::no static libraries found under {target_dir} (top-level entries: {entries})",
+        file=sys.stderr,
+    )
     sys.exit(1)
 
 # Keep only the newest archive per crate build directory prefix so stale
 # cached build outputs from earlier flags do not trigger false positives.
 newest_by_crate = {}
 for path in all_archives:
-    crate_dir = os.path.basename(os.path.dirname(os.path.dirname(path)))
+    parts = path.split(os.sep)
+    crate_dir = parts[-3] if len(parts) >= 3 and parts[-2] == "out" else os.path.basename(os.path.dirname(path))
     crate_prefix = re.sub(r"-[0-9a-f]{16}$", "", crate_dir)
     key = (crate_prefix, os.path.basename(path))
     if key not in newest_by_crate or os.path.getmtime(path) > os.path.getmtime(newest_by_crate[key]):
@@ -74,7 +82,7 @@ for archive in archives:
 
     assert proc.stdout is not None
     for line in proc.stdout:
-        m_obj = re.match(r"^(\S+\.o):\s+file format\s+", line)
+        m_obj = re.match(r"^(?:\S+\()?(\S+\.o)\)?:\s+file format\s+", line)
         if m_obj:
             flush_obj()
             current_obj = m_obj.group(1)
@@ -106,14 +114,14 @@ for archive in archives:
 
 if c_objects_checked == 0:
     print(
-        f"::error::no C object files found in {len(archives)} archive(s) under {build_dir}",
+        f"::error::no C object files found in {len(archives)} archive(s) under {target_dir}",
         file=sys.stderr,
     )
     sys.exit(1)
 
 if offending:
     print(
-        f"::error::{len(offending)}/{c_objects_checked} C object(s) under {build_dir} "
+        f"::error::{len(offending)}/{c_objects_checked} C object(s) under {target_dir} "
         f"contain non-baseline x86-64 instructions",
         file=sys.stderr,
     )
@@ -124,7 +132,7 @@ if offending:
     sys.exit(1)
 
 print(
-    f"{build_dir}: {c_objects_checked} C object(s) across {len(archives)} archive(s) checked "
+    f"{target_dir}: {c_objects_checked} C object(s) across {len(archives)} archive(s) checked "
     f"({perlasm_skipped} CPUID-dispatched perlasm object(s) skipped), all baseline x86-64"
 )
 PY

@@ -176,7 +176,7 @@ jobs:
       # without AVX/AVX2 (Ubuntu 26.04's GCC otherwise defaults to x86-64-v3).
       - name: Check the Linux x64 addon uses baseline x86-64 in C code
         if: matrix.target == 'linux-x64-gnu'
-        run: ./scripts/check-linux-x64-isa.sh target/x86_64-unknown-linux-gnu/release/build
+        run: ./scripts/check-linux-x64-isa.sh target
 
       - name: Upload .node artifact
         uses: actions/upload-artifact@v4
