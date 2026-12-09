@@ -52,10 +52,12 @@ for path in all_archives:
 archives = sorted(newest_by_crate.values())
 
 # Non-baseline x86-64 instructions introduced by -march=x86-64-v2 / x86-64-v3.
+# `tzcnt` (F3 0F BC) is omitted because GCC emits it under `-march=x86-64` for
+# non-zero operands: pre-BMI1 CPUs ignore the F3 prefix and execute `bsf`.
 non_baseline_re = re.compile(
     r"\b("
     r"v[a-z0-9]+|"
-    r"shlx|shrx|sarx|rorx|bzhi|andn|blsi|blsmsk|blsr|mulx|tzcnt|lzcnt|"
+    r"shlx|shrx|sarx|rorx|bzhi|andn|blsi|blsmsk|blsr|mulx|lzcnt|"
     r"adcx|adox|popcnt|movbe|crc32|pshufb|palignr|pmulld|ptest"
     r")\b"
 )
@@ -87,8 +89,9 @@ for archive in archives:
             flush_obj()
             current_obj = m_obj.group(1)
             obj_hits = []
-            # ring's hand-written CPUID-dispatched assembly objects end in `-elf.o`.
-            if current_obj.endswith("-elf.o"):
+            # ring's CPUID-dispatched assembly (`*-elf.o`) and ADX/BMI2
+            # (`*_adx*.o`) objects are guarded at runtime.
+            if current_obj.endswith("-elf.o") or "_adx" in current_obj:
                 skip_obj = True
                 perlasm_skipped += 1
             else:
