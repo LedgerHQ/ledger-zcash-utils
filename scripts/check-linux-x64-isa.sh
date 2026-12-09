@@ -3,9 +3,33 @@
 # Runtime CPUID-dispatched objects from `ring` (`*-elf.o`, `*_adx*.o`) are skipped.
 #
 #   ./scripts/check-linux-x64-isa.sh <cargo-target-dir>
+#   ./scripts/check-linux-x64-isa.sh --self-test
 set -euo pipefail
 
-target_dir="${1:?usage: check-linux-x64-isa.sh <cargo-target-dir>}"
+if [[ "${1:-}" == "--self-test" ]]; then
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' EXIT
+  cat > "$tmp/fixture.c" <<'EOF'
+void xor32(unsigned char *dst, const unsigned char *src) {
+  for (int i = 0; i < 32; i++) dst[i] ^= src[i];
+}
+EOF
+  mkdir -p "$tmp/good/release" "$tmp/bad/release"
+  gcc -O2 -march=x86-64 -mtune=generic -c "$tmp/fixture.c" -o "$tmp/good.o"
+  ar rcs "$tmp/good/release/libgood.a" "$tmp/good.o"
+  gcc -O2 -march=x86-64-v3 -c "$tmp/fixture.c" -o "$tmp/bad.o"
+  ar rcs "$tmp/bad/release/libbad.a" "$tmp/bad.o"
+
+  "$0" "$tmp/good"
+  if "$0" "$tmp/bad" 2>/dev/null; then
+    echo "::error::self-test failed: gate did not reject x86-64-v3 fixture" >&2
+    exit 1
+  fi
+  echo "self-test passed: accepted baseline x86-64 and rejected x86-64-v3"
+  exit 0
+fi
+
+target_dir="${1:?usage: check-linux-x64-isa.sh <cargo-target-dir> | --self-test}"
 
 if [[ ! -d "$target_dir" ]]; then
   echo "::error::target directory not found: $target_dir" >&2
@@ -22,10 +46,9 @@ import sys
 target_dir = sys.argv[1]
 all_archives = sorted(glob.glob(os.path.join(target_dir, "**", "*.a"), recursive=True))
 release_archives = [p for p in all_archives if f"{os.sep}release{os.sep}" in p]
-if release_archives:
-    all_archives = release_archives
+archives = release_archives if release_archives else all_archives
 
-if not all_archives:
+if not archives:
     entries = sorted(os.listdir(target_dir))
     print(
         f"::error::no static libraries found under {target_dir} (top-level entries: {entries})",
@@ -33,26 +56,20 @@ if not all_archives:
     )
     sys.exit(1)
 
-# Keep only the newest archive per crate build directory prefix so stale
-# cached build outputs from earlier flags do not trigger false positives.
-newest_by_crate = {}
-for path in all_archives:
-    parts = path.split(os.sep)
-    crate_dir = parts[-3] if len(parts) >= 3 and parts[-2] == "out" else os.path.basename(os.path.dirname(path))
-    crate_prefix = re.sub(r"-[0-9a-f]{16}$", "", crate_dir)
-    key = (crate_prefix, os.path.basename(path))
-    if key not in newest_by_crate or os.path.getmtime(path) > os.path.getmtime(newest_by_crate[key]):
-        newest_by_crate[key] = path
-archives = sorted(newest_by_crate.values())
-
-# Non-baseline x86-64 instructions introduced by -march=x86-64-v2 / x86-64-v3.
+# Non-baseline x86-64 instructions introduced by x86-64-v2 / x86-64-v3
+# (SSE3, SSSE3, SSE4.1/4.2, POPCNT, CMPXCHG16B, BMI1/2, ADX, AVX/AVX2/FMA).
 # `tzcnt` (F3 0F BC) is omitted because GCC emits it under `-march=x86-64` for
 # non-zero operands: pre-BMI1 CPUs ignore the F3 prefix and execute `bsf`.
 non_baseline_re = re.compile(
     r"\b("
     r"v[a-z0-9]+|"
-    r"shlx|shrx|sarx|rorx|bzhi|andn|blsi|blsmsk|blsr|mulx|lzcnt|"
-    r"adcx|adox|popcnt|movbe|crc32|pshufb|palignr|pmulld|ptest"
+    r"shlx|shrx|sarx|rorx|bzhi|andn|blsi|blsmsk|blsr|mulx|pdep|pext|bextr|lzcnt|"
+    r"adcx|adox|popcnt|movbe|crc32|cmpxchg16b|"
+    r"haddp[sd]|hsubp[sd]|addsubp[sd]|movddup|movshdup|movsldup|lddqu|"
+    r"pshufb|palignr|pabs[bwd]|phadd[wd]|phaddsw|phsub[wd]|phsubsw|pmaddubsw|pmulhrsw|psign[bwd]|"
+    r"pblendw|pblendvb|blendp[sd]|blendvp[sd]|dpp[sd]|extractps|insertps|movntdqa|mpsadbw|"
+    r"packusdw|pcmpeqq|pcmpgtq|pextr[bdq]|pinsr[bdq]|pmax[su][bwd]|pmin[su][bwd]|"
+    r"pmov[sz]x[bw][dwq]|pmov[sz]xdq|pmuldq|pmulld|ptest|round[ps][sd]|pcmp[ei]str[im]"
     r")\b"
 )
 
