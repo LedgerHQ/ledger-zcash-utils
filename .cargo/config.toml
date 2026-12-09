@@ -22,5 +22,5 @@ rustflags = ["-C", "target-feature=+crt-static"]
 # Pin `cc`-built C crates to baseline x86-64 so newer Linux toolchains (e.g.
 # Ubuntu's `amd64v3` default) do not emit unguarded AVX2 instructions.
 [env]
-CFLAGS_x86_64_unknown_linux_gnu = "-march=x86-64 -mtune=generic"
-CFLAGS_x86_64_unknown_linux_musl = "-march=x86-64 -mtune=generic"
+CFLAGS_x86_64_unknown_linux_gnu = { value = "-march=x86-64 -mtune=generic", force = true }
+CFLAGS_x86_64_unknown_linux_musl = { value = "-march=x86-64 -mtune=generic", force = true }
