@@ -308,7 +308,7 @@ jobs:
       # AVX/AVX2 instructions in C dependencies that raise SIGILL on older CPUs.
       - name: Check the Linux x64 addon uses baseline x86-64 in C code
         if: matrix.os == 'ubuntu-latest'
-        run: ./scripts/check-linux-x64-isa.sh target/release/build
+        run: ./scripts/check-linux-x64-isa.sh target/x86_64-unknown-linux-gnu/release/build
 
       - name: Smoke-test NAPI surface
         run: pnpm napi-smoke
