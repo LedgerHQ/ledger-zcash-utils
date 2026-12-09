@@ -12,6 +12,9 @@ open class ReactApplicationContext
 
 abstract class ReactContextBaseJavaModule(reactContext: ReactApplicationContext) {
     abstract fun getName(): String
+
+    // React Native's BaseJavaModule declares it with an empty body.
+    open fun invalidate() {}
 }
 
 @Target(AnnotationTarget.FUNCTION)

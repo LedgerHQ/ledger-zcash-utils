@@ -67,6 +67,67 @@ describe("native declarations", () => {
   });
 });
 
+describe("bridge methods", () => {
+  // A method missing from the Objective-C list is undefined in JS on iOS only,
+  // with no build error, so the four lists are compared here.
+  const client = read("react-native/src/client.ts");
+  const body = client.match(/interface ZcashFfiNativeModule \{([\s\S]*?)\n\}/)?.[1] ?? "";
+  const expected = [...body.matchAll(/^  (\w+)\(/gm)].map(m => m[1]).sort();
+
+  it("reads the methods of the native module interface", () => {
+    assert.ok(expected.includes("chainTip") && expected.includes("transactionDetails"));
+  });
+
+  it("are all exposed by the Kotlin module", () => {
+    const kotlin = read("react-native/android/src/main/kotlin/com/ledger/live/ZcashFfiModule.kt");
+    const names = [...kotlin.matchAll(/@ReactMethod\s+fun (\w+)\(/g)].map(m => m[1]).sort();
+    assert.deepEqual(names, expected);
+  });
+
+  // Selector of each Swift method React Native can call: the name, then the label of
+  // every parameter after the first (`resolver`, `rejecter` included).
+  function swiftSelectors(source: string): Map<string, string> {
+    const selectors = new Map<string, string>();
+    for (const [, name, params] of source.matchAll(/@objc func (\w+)\(([^)]*)\)/g)) {
+      if (name === "invalidate") continue; // lifecycle, not a bridge method
+      const labels = params
+        .split(",")
+        .map(param => param.trim())
+        .filter(Boolean)
+        .slice(1)
+        .map(param => param.split(":")[0].trim().split(/\s+/)[0]);
+      selectors.set(name, [name, ...labels].join(":"));
+    }
+    return selectors;
+  }
+
+  function objcSelectors(source: string): Map<string, string> {
+    const selectors = new Map<string, string>();
+    for (const [, body] of source.matchAll(/RCT_EXTERN_METHOD\(([\s\S]*?)\)\s*$/gm)) {
+      const labels = [...body.matchAll(/(\w+):\(/g)].map(m => m[1]);
+      selectors.set(labels[0], labels.join(":"));
+    }
+    return selectors;
+  }
+
+  const sortedEntries = (map: Map<string, string>) => [...map].sort(([a], [b]) => a.localeCompare(b));
+
+  it("are all implemented in Swift and declared to Objective-C with the same labels", () => {
+    const swift = swiftSelectors(read("react-native/ios/ZcashFfiModule.swift"));
+    const objc = objcSelectors(read("react-native/ios/ZcashFfiModule.m"));
+    assert.deepEqual([...swift.keys()].sort(), expected);
+    assert.deepEqual(sortedEntries(objc), sortedEntries(swift));
+  });
+
+  it("compares the parameter labels, not only the names", () => {
+    const swift = swiftSelectors(read("react-native/ios/ZcashFfiModule.swift"));
+    assert.equal(
+      swift.get("transactionDetails"),
+      "transactionDetails:requestsJson:network:ufvk:resolver:rejecter",
+    );
+  });
+});
+
 describe("iOS minimum", () => {
   it("is the same in the podspec and the build script", () => {
     const podspec = read("react-native/ZcashUtilsReactNative.podspec");
