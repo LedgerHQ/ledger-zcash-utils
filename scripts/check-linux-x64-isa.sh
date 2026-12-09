@@ -1,35 +1,49 @@
 #!/usr/bin/env bash
-# Check that GCC-compiled C functions in a Linux x86_64 binary stay on the
-# baseline x86-64 ISA and do not emit unguarded AVX/AVX2/BMI2 instructions
-# (which Ubuntu 26.04's amd64v3 GCC default otherwise generates, causing
-# SIGILL / exit 132 on pre-Haswell or non-AVX2 CPUs).
+# Check that every C object compiled by `cc` for Linux x86_64 (ring,
+# secp256k1-sys, ...) stays on the baseline x86-64 ISA and does not emit
+# unguarded AVX/AVX2/BMI2/ADX instructions (which Ubuntu 26.04's amd64v3 GCC
+# default otherwise generates, causing SIGILL / exit 132 on pre-Haswell or
+# non-AVX2 CPUs).
 #
-#   ./scripts/check-linux-x64-isa.sh <binary>
+# Hand-written CPUID-dispatched perlasm objects (`*-elf.o` from `ring`) are
+# skipped because their instructions are guarded at runtime by `cpuid`/`xgetbv`.
+#
+#   ./scripts/check-linux-x64-isa.sh <cargo-release-build-dir>
 set -euo pipefail
 
-binary="${1:?usage: check-linux-x64-isa.sh <binary>}"
+build_dir="${1:?usage: check-linux-x64-isa.sh <cargo-release-build-dir>}"
 
-if [[ ! -f "$binary" ]]; then
-  echo "error: file not found: $binary" >&2
+if [[ ! -d "$build_dir" ]]; then
+  echo "::error::build directory not found: $build_dir" >&2
   exit 1
 fi
 
-python3 - "$binary" <<'PY'
+python3 - "$build_dir" <<'PY'
+import glob
+import os
 import re
 import subprocess
 import sys
 
-binary = sys.argv[1]
-proc = subprocess.Popen(
-    ["objdump", "-d", "--no-show-raw-insn", "-j", ".text", binary],
-    stdout=subprocess.PIPE,
-    stderr=subprocess.PIPE,
-    text=True,
-)
+build_dir = sys.argv[1]
+all_archives = sorted(glob.glob(os.path.join(build_dir, "*", "out", "*.a")))
+
+if not all_archives:
+    print(f"::error::no static libraries found under {build_dir}/*/out/*.a", file=sys.stderr)
+    sys.exit(1)
+
+# Keep only the newest archive per crate build directory prefix so stale
+# cached build outputs from earlier flags do not trigger false positives.
+newest_by_crate = {}
+for path in all_archives:
+    crate_dir = os.path.basename(os.path.dirname(os.path.dirname(path)))
+    crate_prefix = re.sub(r"-[0-9a-f]{16}$", "", crate_dir)
+    key = (crate_prefix, os.path.basename(path))
+    if key not in newest_by_crate or os.path.getmtime(path) > os.path.getmtime(newest_by_crate[key]):
+        newest_by_crate[key] = path
+archives = sorted(newest_by_crate.values())
 
 # Non-baseline x86-64 instructions introduced by -march=x86-64-v2 / x86-64-v3.
-# Runtime CPUID-dispatched assembly (ring perlasm, Rust #[target_feature] SIMD)
-# does not start with GCC's -fcf-protection `endbr64` prologue.
 non_baseline_re = re.compile(
     r"\b("
     r"v[a-z0-9]+|"
@@ -38,65 +52,79 @@ non_baseline_re = re.compile(
     r")\b"
 )
 
-in_c_func = False
-func_start = None
-func_insns = []
+c_objects_checked = 0
+perlasm_skipped = 0
 offending = []
-c_funcs_total = 0
 
-def flush():
-    if not func_insns:
-        return
-    bad = [ins for ins in func_insns if non_baseline_re.search(ins)]
-    if bad:
-        offending.append((func_start, bad[:5]))
+for archive in archives:
+    proc = subprocess.Popen(
+        ["objdump", "-d", "--no-show-raw-insn", archive],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    current_obj = None
+    skip_obj = False
+    current_func = "<unknown>"
+    obj_hits = []
 
-assert proc.stdout is not None
-for line in proc.stdout:
-    m = re.match(r"^\s*([0-9a-f]+):\s+([a-z0-9]+)(.*)", line)
-    if not m:
-        continue
-    addr, mnem, rest = m.group(1), m.group(2), m.group(3)
-    if mnem == "endbr64":
-        if in_c_func:
-            flush()
-        c_funcs_total += 1
-        in_c_func = True
-        func_start = addr
-        func_insns = []
-    elif in_c_func:
-        func_insns.append(f"{addr}: {mnem}{rest}")
-        if mnem in ("ret", "retq"):
-            flush()
-            in_c_func = False
+    def flush_obj():
+        if obj_hits:
+            offending.append((os.path.basename(archive), current_obj, obj_hits[:5]))
 
-if in_c_func:
-    flush()
+    assert proc.stdout is not None
+    for line in proc.stdout:
+        m_obj = re.match(r"^(\S+\.o):\s+file format\s+", line)
+        if m_obj:
+            flush_obj()
+            current_obj = m_obj.group(1)
+            obj_hits = []
+            # ring's hand-written CPUID-dispatched assembly objects end in `-elf.o`.
+            if current_obj.endswith("-elf.o"):
+                skip_obj = True
+                perlasm_skipped += 1
+            else:
+                skip_obj = False
+                c_objects_checked += 1
+            continue
+        if skip_obj or current_obj is None:
+            continue
+        m_fn = re.match(r"^[0-9a-f]+\s+<([^>]+)>:", line)
+        if m_fn:
+            current_func = m_fn.group(1)
+            continue
+        m_ins = re.match(r"^\s*([0-9a-f]+):\s+([a-z0-9]+)(.*)", line)
+        if m_ins and non_baseline_re.search(m_ins.group(2)):
+            obj_hits.append(f"{current_func} @ {m_ins.group(1)}: {m_ins.group(2)}{m_ins.group(3)}")
 
-stderr = proc.stderr.read() if proc.stderr else ""
-rc = proc.wait()
-if rc != 0:
-    print(f"::error::objdump failed on {binary}: {stderr.strip()}", file=sys.stderr)
-    sys.exit(1)
+    flush_obj()
+    stderr = proc.stderr.read() if proc.stderr else ""
+    rc = proc.wait()
+    if rc != 0:
+        print(f"::error::objdump failed on {archive}: {stderr.strip()}", file=sys.stderr)
+        sys.exit(1)
 
-if c_funcs_total == 0:
+if c_objects_checked == 0:
     print(
-        f"::error::no GCC endbr64 functions found in {binary}; ISA check cannot verify C objects",
+        f"::error::no C object files found in {len(archives)} archive(s) under {build_dir}",
         file=sys.stderr,
     )
     sys.exit(1)
 
 if offending:
     print(
-        f"::error::{binary} contains {len(offending)}/{c_funcs_total} GCC C functions "
-        f"with non-baseline x86-64 instructions",
+        f"::error::{len(offending)}/{c_objects_checked} C object(s) under {build_dir} "
+        f"contain non-baseline x86-64 instructions",
         file=sys.stderr,
     )
-    for start, sample in offending[:10]:
-        print(f"  func @ 0x{start}:", file=sys.stderr)
-        for ins in sample:
-            print(f"    {ins}", file=sys.stderr)
+    for archive_name, obj_name, hits in offending[:10]:
+        print(f"  {archive_name}({obj_name}):", file=sys.stderr)
+        for h in hits:
+            print(f"    {h}", file=sys.stderr)
     sys.exit(1)
 
-print(f"{binary}: {c_funcs_total} GCC C functions checked, all baseline x86-64")
+print(
+    f"{build_dir}: {c_objects_checked} C object(s) across {len(archives)} archive(s) checked "
+    f"({perlasm_skipped} CPUID-dispatched perlasm object(s) skipped), all baseline x86-64"
+)
 PY
