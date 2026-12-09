@@ -172,6 +172,10 @@ jobs:
             exit 1
           }
 
+      - name: Check the Linux x64 addon uses baseline x86-64 in C code
+        if: matrix.target == 'linux-x64-gnu'
+        run: ./scripts/check-linux-x64-isa.sh target
+
       - name: Upload .node artifact
         uses: actions/upload-artifact@v4
         with:
