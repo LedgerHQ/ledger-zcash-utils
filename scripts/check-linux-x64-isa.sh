@@ -1,12 +1,6 @@
 #!/usr/bin/env bash
-# Check that every C object compiled by `cc` for Linux x86_64 (ring,
-# secp256k1-sys, ...) stays on the baseline x86-64 ISA and does not emit
-# unguarded AVX/AVX2/BMI2/ADX instructions (which Ubuntu 26.04's amd64v3 GCC
-# default otherwise generates, causing SIGILL / exit 132 on pre-Haswell or
-# non-AVX2 CPUs).
-#
-# Hand-written CPUID-dispatched perlasm objects (`*-elf.o` from `ring`) are
-# skipped because their instructions are guarded at runtime by `cpuid`/`xgetbv`.
+# Check that `cc`-compiled C objects for Linux x86_64 stay on baseline x86-64.
+# Runtime CPUID-dispatched objects from `ring` (`*-elf.o`, `*_adx*.o`) are skipped.
 #
 #   ./scripts/check-linux-x64-isa.sh <cargo-target-dir>
 set -euo pipefail
