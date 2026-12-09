@@ -304,6 +304,12 @@ jobs:
             exit 1
           }
 
+      # Ubuntu 26.04's GCC defaults to -march=x86-64-v3, emitting unguarded
+      # AVX/AVX2 instructions in C dependencies that raise SIGILL on older CPUs.
+      - name: Check the Linux x64 addon uses baseline x86-64 in C code
+        if: matrix.os == 'ubuntu-latest'
+        run: ./scripts/check-linux-x64-isa.sh index.linux-x64-gnu.node
+
       - name: Smoke-test NAPI surface
         run: pnpm napi-smoke
 

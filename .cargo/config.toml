@@ -17,3 +17,13 @@ rustflags = ["-C", "target-feature=+crt-static"]
 
 [target.aarch64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
+
+# ─── Linux x86_64: baseline ISA for C dependencies ───────────────────────────
+# Ubuntu 26.04 (GitHub's `ubuntu-latest`) ships GCC with `amd64v3` defaults
+# (`-march=x86-64-v3`), which causes `cc`-built C crates (`ring`, `secp256k1-sys`)
+# to emit unguarded AVX/AVX2 instructions that raise SIGILL (exit 132) on
+# pre-Haswell or non-AVX2 CPUs. Pin C compilation to baseline x86-64; runtime
+# CPUID-dispatched assembly in `ring` and Rust SIMD crates is unaffected.
+[env]
+CFLAGS_x86_64_unknown_linux_gnu = "-march=x86-64 -mtune=generic"
+CFLAGS_x86_64_unknown_linux_musl = "-march=x86-64 -mtune=generic"

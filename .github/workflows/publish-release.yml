@@ -172,6 +172,12 @@ jobs:
             exit 1
           }
 
+      # The published Linux x64 addon must run on pre-Haswell x86-64 CPUs
+      # without AVX/AVX2 (Ubuntu 26.04's GCC otherwise defaults to x86-64-v3).
+      - name: Check the Linux x64 addon uses baseline x86-64 in C code
+        if: matrix.target == 'linux-x64-gnu'
+        run: ./scripts/check-linux-x64-isa.sh index.linux-x64-gnu.node
+
       - name: Upload .node artifact
         uses: actions/upload-artifact@v4
         with:
