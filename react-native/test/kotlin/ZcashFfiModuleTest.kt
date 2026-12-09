@@ -52,6 +52,9 @@ class FakeEngine : ZcashFfiModule.Engine {
     var value: String? = "ok"
     var handle = 0L
     var throwing: Throwable? = null
+    // Runs inside syncStart, before it returns: lets a test tear the module down
+    // while a start is still in flight.
+    var duringStart: (() -> Unit)? = null
     val calls = mutableListOf<List<Any?>>()
 
     private fun answer(call: List<Any?>, outStatus: IntArray): String? {
@@ -74,6 +77,7 @@ class FakeEngine : ZcashFfiModule.Engine {
     ) = answer(listOf("details", grpcUrl, requestsJson, network, ufvk), outStatus)
     override fun syncStart(paramsJson: String, outHandle: LongArray, outStatus: IntArray): String? {
         outHandle[0] = handle
+        duringStart?.invoke()
         return answer(listOf("start", paramsJson), outStatus)
     }
     override fun syncCancel(handle: Long) {
@@ -298,6 +302,20 @@ fun main() {
     engine.calls.clear()
     torn.invalidate()
     check(engine.calls.isEmpty(), "a second invalidate frees nothing, got ${engine.calls}")
+
+    // A start still in flight when React Native tears the module down: its handle
+    // arrives after invalidate() and must be freed, not kept in a set nobody drains.
+    engine = FakeEngine().apply { value = null; handle = 11 }
+    val racing = module(engine)
+    engine.duringStart = { racing.invalidate() }
+    recorder = Recorder()
+    racing.syncStart("{}", recorder)
+    check(engine.calls.contains(listOf("free", 11L)), "a start that completes after invalidate is freed, got ${engine.calls}")
+    check(recorder.resolved == null, "a start that completes after invalidate does not hand out its handle, got ${recorder.resolved}")
+    check(recorder.rejectedCode == "ZCASH_FFI_CANCELLED" && recorder.calls == 1, "a start that completes after invalidate rejects once with CANCELLED, got ${recorder.rejectedCode}")
+    engine.calls.clear()
+    racing.invalidate()
+    check(engine.calls.isEmpty(), "the late handle is not freed a second time, got ${engine.calls}")
 
     // A refused start leaves nothing to free at teardown.
     engine = FakeEngine().apply { status = -6; value = "refused"; handle = 9 }

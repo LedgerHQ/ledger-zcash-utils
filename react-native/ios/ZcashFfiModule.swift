@@ -19,14 +19,20 @@ final class ZcashFfiModule: NSObject, RCTBridgeModule, RCTInvalidating {
   @objc var methodQueue: DispatchQueue { queue }
 
   // Scans started through this module and not freed yet, released when React Native
-  // tears the module down: the next JS context has no copy of their handles.
+  // tears the module down: the next JS context has no copy of their handles. Guarded
+  // by `handlesLock` together with `invalidated`, so a start that completes after
+  // teardown sees the flag and frees its scan instead of adding it to a drained set.
   private let handlesLock = NSLock()
   private var liveHandles = Set<ZcashSyncHandle>()
+  private var invalidated = false
 
-  private func track(_ handle: ZcashSyncHandle) {
+  // False once the module was torn down: the caller must free the handle itself.
+  private func track(_ handle: ZcashSyncHandle) -> Bool {
     handlesLock.lock()
     defer { handlesLock.unlock() }
+    if invalidated { return false }
     liveHandles.insert(handle)
+    return true
   }
 
   private func untrack(_ handle: ZcashSyncHandle) {
@@ -40,6 +46,7 @@ final class ZcashFfiModule: NSObject, RCTBridgeModule, RCTInvalidating {
   // keep running until the process dies.
   @objc func invalidate() {
     handlesLock.lock()
+    invalidated = true
     let handles = liveHandles
     liveHandles.removeAll()
     handlesLock.unlock()
@@ -146,7 +153,13 @@ final class ZcashFfiModule: NSObject, RCTBridgeModule, RCTInvalidating {
     var error: UnsafeMutablePointer<CChar>?
     let status = zcash_sync_start(paramsJson, &handle, &error)
     if status == ZCASH_OK {
-      track(handle)
+      guard track(handle) else {
+        zcash_sync_free(handle)
+        reject(
+          errorCode(for: ZCASH_ERR_CANCELLED),
+          "The module was torn down before the scan could be handed out", nil)
+        return
+      }
       resolve(String(handle))
     } else {
       settle(status, error, resolve: resolve, reject: reject)

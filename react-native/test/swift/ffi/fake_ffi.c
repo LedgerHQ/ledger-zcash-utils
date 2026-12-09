@@ -108,7 +108,11 @@ uint64_t fake_ffi_last_handle(void) { return last_handle; }
 int fake_ffi_cancel_count(void) { return cancel_count; }
 int fake_ffi_handle_free_count(void) { return handle_free_count; }
 
+static void (*start_hook)(void) = NULL;
+void fake_ffi_set_start_hook(void (*hook)(void)) { start_hook = hook; }
+
 void fake_ffi_reset_sync(void) {
+  start_hook = NULL;
   scripted_handle = 0;
   last_handle = 0;
   cancel_count = 0;
@@ -120,6 +124,7 @@ int zcash_sync_start(const char *params_json, ZcashSyncHandle *out_handle, char 
   strncpy(last_arg, params_json ? params_json : "", sizeof(last_arg) - 1);
   last_arg[sizeof(last_arg) - 1] = 0;
   if (params_json == NULL || out_handle == NULL || out_error == NULL) return ZCASH_ERR_NULL_ARG;
+  if (start_hook) start_hook();
   if (scripted_status == ZCASH_OK) {
     *out_handle = scripted_handle;
     return ZCASH_OK;

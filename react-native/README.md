@@ -49,7 +49,7 @@ try {
 - `syncCancel(handle)` stops the scan. `syncFinish` then rejects with `ZCASH_FFI_CANCELLED` and returns no partial result.
 - `syncFree(handle)` releases the handle, aborting the scan if it still runs. Call it after a finish or a cancel. Neither cancel nor free throws.
 - The handle is a decimal string: the engine's handle is an unsigned 64-bit number, which a JavaScript number cannot hold exactly. Treat it as an opaque token.
-- A handle lives until `syncFree`, or until React Native tears the module down (a JS reload, or the React instance being destroyed): the module then frees every scan it started that JavaScript did not free, since the new JS context has no copy of those handles.
+- A handle lives until `syncFree`, or until React Native tears the module down (a JS reload, or the React instance being destroyed): the module then frees every scan it started that JavaScript did not free, since the new JS context has no copy of those handles. A `syncStart` still in flight at teardown frees its scan when it completes and rejects with `ZCASH_FFI_CANCELLED`.
 
 `isZcashFfiAvailable()` is `false` when the native module is not linked. On Android the module is always registered, so `true` does not promise that a call succeeds: a build without the library rejects with `ZCASH_FFI_UNAVAILABLE`.
 

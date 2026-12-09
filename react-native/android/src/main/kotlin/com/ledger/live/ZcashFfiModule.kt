@@ -4,7 +4,6 @@ import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
-import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -70,8 +69,22 @@ class ZcashFfiModule internal constructor(
     private val coroutineScope = CoroutineScope(coroutineDispatcher)
 
     // Scans started through this module and not freed yet, released when React Native
-    // tears the module down: the next JS context has no copy of their handles.
-    private val liveHandles: MutableSet<Long> = ConcurrentHashMap.newKeySet()
+    // tears the module down: the next JS context has no copy of their handles. Guarded
+    // by `handlesLock` together with `invalidated`, so a start that completes after
+    // teardown sees the flag and frees its scan instead of adding it to a drained set.
+    private val handlesLock = Any()
+    private val liveHandles = mutableSetOf<Long>()
+    private var invalidated = false
+
+    // False once the module was torn down: the caller must free the handle itself.
+    private fun track(handle: Long): Boolean =
+        synchronized(handlesLock) {
+            if (invalidated) false else liveHandles.add(handle).let { true }
+        }
+
+    private fun untrack(handle: Long) {
+        synchronized(handlesLock) { liveHandles.remove(handle) }
+    }
 
     override fun getName() = NAME
 
@@ -118,11 +131,14 @@ class ZcashFfiModule internal constructor(
         call(promise) { status ->
             val handle = LongArray(1)
             val error = engine.syncStart(paramsJson, handle, status)
-            if (status[0] == ZCASH_OK) {
-                liveHandles.add(handle[0])
-                handle[0].toULong().toString()
-            } else {
-                error
+            when {
+                status[0] != ZCASH_OK -> error
+                track(handle[0]) -> handle[0].toULong().toString()
+                else -> {
+                    freeQuietly { engine.syncFree(handle[0]) }
+                    status[0] = ZCASH_ERR_CANCELLED
+                    MESSAGE_TORN_DOWN
+                }
             }
         }
     }
@@ -149,7 +165,7 @@ class ZcashFfiModule internal constructor(
     @ReactMethod
     fun syncFree(handle: String) {
         withHandle(handle) {
-            liveHandles.remove(it)
+            untrack(it)
             engine.syncFree(it)
         }
     }
@@ -158,10 +174,12 @@ class ZcashFfiModule internal constructor(
     // React instance being destroyed). A scan the old JS context never freed would
     // otherwise keep running until the process dies.
     override fun invalidate() {
-        for (handle in liveHandles.toList()) {
-            liveHandles.remove(handle)
-            freeQuietly { engine.syncFree(handle) }
-        }
+        val handles =
+            synchronized(handlesLock) {
+                invalidated = true
+                liveHandles.toList().also { liveHandles.clear() }
+            }
+        for (handle in handles) freeQuietly { engine.syncFree(handle) }
     }
 
     // Cancel and free never block and never fail: an unknown handle is a no-op.
@@ -249,6 +267,8 @@ class ZcashFfiModule internal constructor(
         const val MESSAGE_UNAVAILABLE = "The Zcash native library is not linked into this build"
         const val ZCASH_OK = 0
         const val ZCASH_ERR_INVALID_ARG = -6
+        const val ZCASH_ERR_CANCELLED = -7
+        const val MESSAGE_TORN_DOWN = "The module was torn down before the scan could be handed out"
         const val CODE_UNKNOWN = "ZCASH_FFI_UNKNOWN"
         const val MESSAGE_FAILED = "Zcash FFI call failed"
 

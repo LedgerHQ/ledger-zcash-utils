@@ -9,6 +9,8 @@ uint64_t fake_ffi_last_handle(void);
 int fake_ffi_cancel_count(void);
 int fake_ffi_handle_free_count(void);
 void fake_ffi_reset_sync(void);
+// Called inside zcash_sync_start before it returns, or NULL.
+void fake_ffi_set_start_hook(void (*hook)(void));
 
 // Block-height and transaction-details calls: the arguments the last call saw.
 // A null network or key reads back as "<null>".

@@ -243,6 +243,23 @@ check(fake_ffi_handle_free_count() == 2 && fake_ffi_last_handle() == 6, "invalid
 torn.invalidate()
 check(fake_ffi_handle_free_count() == 2, "a second invalidate frees nothing")
 
+// A start still in flight when React Native tears the module down: its handle
+// arrives after invalidate() and must be freed, not kept in a set nobody drains.
+var racingModule: ZcashFfiModule?
+resetAll()
+racingModule = ZcashFfiModule()
+fake_ffi_script(0, nil)
+fake_ffi_script_handle(11)
+fake_ffi_set_start_hook { racingModule?.invalidate() }
+outcome = call { _, resolve, reject in racingModule!.syncStart("{}", resolver: resolve, rejecter: reject) }
+check(fake_ffi_handle_free_count() == 1 && fake_ffi_last_handle() == 11, "a start that completes after invalidate is freed, got count \(fake_ffi_handle_free_count())")
+check(outcome.resolved == nil, "a start that completes after invalidate does not hand out its handle, got \(String(describing: outcome.resolved))")
+check(outcome.rejectedCode == "ZCASH_FFI_CANCELLED", "a start that completes after invalidate rejects with CANCELLED, got \(String(describing: outcome.rejectedCode))")
+racingModule?.invalidate()
+check(fake_ffi_handle_free_count() == 1, "the late handle is not freed a second time")
+fake_ffi_set_start_hook(nil)
+racingModule = nil
+
 // A refused start leaves nothing to free at teardown.
 resetAll()
 let refused = ZcashFfiModule()
