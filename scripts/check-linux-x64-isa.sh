@@ -10,14 +10,16 @@ if [[ "${1:-}" == "--self-test" ]]; then
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"' EXIT
   cat > "$tmp/fixture.c" <<'EOF'
-void xor32(unsigned char *dst, const unsigned char *src) {
-  for (int i = 0; i < 32; i++) dst[i] ^= src[i];
+#include <stddef.h>
+void xor64(unsigned char * __restrict dst, const unsigned char * __restrict src) {
+  for (size_t i = 0; i < 64; i++) dst[i] ^= src[i];
 }
+int pop(unsigned long long x) { return __builtin_popcountll(x); }
 EOF
   mkdir -p "$tmp/good/release" "$tmp/bad/release"
-  gcc -O2 -march=x86-64 -mtune=generic -c "$tmp/fixture.c" -o "$tmp/good.o"
+  gcc -O3 -march=x86-64 -mtune=generic -c "$tmp/fixture.c" -o "$tmp/good.o"
   ar rcs "$tmp/good/release/libgood.a" "$tmp/good.o"
-  gcc -O2 -march=x86-64-v3 -c "$tmp/fixture.c" -o "$tmp/bad.o"
+  gcc -O3 -march=x86-64-v3 -c "$tmp/fixture.c" -o "$tmp/bad.o"
   ar rcs "$tmp/bad/release/libbad.a" "$tmp/bad.o"
 
   "$0" "$tmp/good"
