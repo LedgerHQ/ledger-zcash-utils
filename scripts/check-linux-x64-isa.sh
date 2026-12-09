@@ -70,7 +70,7 @@ non_baseline_re = re.compile(
     r"haddp[sd]|hsubp[sd]|addsubp[sd]|movddup|movshdup|movsldup|lddqu|"
     r"pshufb|palignr|pabs[bwd]|phadd[wd]|phaddsw|phsub[wd]|phsubsw|pmaddubsw|pmulhrsw|psign[bwd]|"
     r"pblendw|pblendvb|blendp[sd]|blendvp[sd]|dpp[sd]|extractps|insertps|movntdqa|mpsadbw|"
-    r"packusdw|pcmpeqq|pcmpgtq|pextr[bdq]|pinsr[bdq]|pmax[su][bwd]|pmin[su][bwd]|"
+    r"packusdw|pcmpeqq|pcmpgtq|pextr[bdq]|pinsr[bdq]|p(?:max|min)(?:s[bd]|u[wd])|"
     r"pmov[sz]x[bw][dwq]|pmov[sz]xdq|pmuldq|pmulld|ptest|round[ps][sd]|pcmp[ei]str[im]"
     r")\b"
 )
@@ -117,7 +117,10 @@ for archive in archives:
         if m_fn:
             current_func = m_fn.group(1)
             continue
-        m_ins = re.match(r"^\s*([0-9a-f]+):\s+([a-z0-9]+)(.*)", line)
+        m_ins = re.match(
+            r"^\s*([0-9a-f]+):\s+(?:(?:lock|rep|repz|repnz|data16|rex\S*)\s+)*([a-z0-9]+)(.*)",
+            line,
+        )
         if m_ins and non_baseline_re.search(m_ins.group(2)):
             obj_hits.append(f"{current_func} @ {m_ins.group(1)}: {m_ins.group(2)}{m_ins.group(3)}")
 
