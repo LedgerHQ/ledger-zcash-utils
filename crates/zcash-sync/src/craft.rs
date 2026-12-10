@@ -29,8 +29,8 @@ use zcash_crypto::{
     },
     network::{resolve_any_network, AnyZcashNetwork, RegtestActivationHeights},
 };
+use zcash_keys::keys::transparent::AccountPubKey;
 use zcash_keys::{address::Address, keys::UnifiedFullViewingKey};
-use zcash_transparent::keys::AccountPubKey;
 
 use crate::client::chain_tip;
 use crate::witness::{
@@ -125,6 +125,11 @@ pub struct CraftRequest {
     /// Regtest-only overrides of `ZCASH_REGTEST`'s activation heights, mirroring
     /// the local node's own schedule. Refused with a named network.
     pub regtest_activation_heights: Option<RegtestActivationHeights>,
+    /// NU8 activation height on a named network, in place of the one its
+    /// parameters carry, if any. Must be above the NU7 activation height;
+    /// refused with `"regtest"`, whose schedule sets NU8 through
+    /// `regtest_activation_heights`.
+    pub nu8_activation_height: Option<u32>,
     /// 64-char hex (32 bytes): ZIP-32 seed fingerprint of the wallet seed,
     /// obtained from the device. Stamped onto each real spend so the device can
     /// confirm the PCZT belongs to its seed.
@@ -188,6 +193,12 @@ where
         req.regtest_activation_heights.as_ref(),
     )
     .map_err(|e| anyhow!("{e}"))?;
+    let network = match req.nu8_activation_height {
+        Some(height) => network
+            .with_nu8_activation_height(height)
+            .map_err(|e| anyhow!("{e}"))?,
+        None => network,
+    };
     let seed_fingerprint = hex_to_array::<32>(&req.seed_fingerprint_hex, "seed_fingerprint")?;
 
     // ── 1. Parse UFVK ─────────────────────────────────────────────────────────
@@ -287,7 +298,7 @@ where
         u32,
     )> = if !has_orchard_spends {
         let derived = account_pubkey.as_ref().and_then(|tpk| {
-            use zcash_transparent::keys::{IncomingViewingKey, TransparentKeyScope};
+            use zcash_keys::keys::transparent::{IncomingViewingKey, TransparentKeyScope};
             let ivk = tpk.derive_internal_ivk().ok()?;
             // `default_address()` returns the first non-hardened index whose key
             // derivation succeeds, scanning up from 0. For secp256k1 this is
@@ -485,7 +496,7 @@ fn decode_destination(
         Address::Unified(ua) => {
             if let Some(oa) = ua.orchard() {
                 Ok((Destination::Orchard(*oa), Some(address.to_owned())))
-            } else if let Some(ta) = ua.transparent() {
+            } else if let Some(ta) = ua.transparent().and_then(|r| r.legacy()) {
                 Ok((Destination::Transparent(*ta), Some(address.to_owned())))
             } else {
                 Err(anyhow!(
@@ -582,6 +593,11 @@ pub struct IronwoodCraftRequest {
     /// Regtest-only overrides of `ZCASH_REGTEST`'s activation heights, mirroring
     /// the local node's own schedule. Refused with a named network.
     pub regtest_activation_heights: Option<RegtestActivationHeights>,
+    /// NU8 activation height on a named network, in place of the one its
+    /// parameters carry, if any. Must be above the NU7 activation height;
+    /// refused with `"regtest"`, whose schedule sets NU8 through
+    /// `regtest_activation_heights`.
+    pub nu8_activation_height: Option<u32>,
     /// 64-char hex (32 bytes): ZIP-32 seed fingerprint of the wallet seed,
     /// obtained from the device. Stamped onto each real spend so the device can
     /// confirm the PCZT belongs to its seed.
@@ -633,6 +649,12 @@ where
         req.regtest_activation_heights.as_ref(),
     )
     .map_err(|e| anyhow!("{e}"))?;
+    let network = match req.nu8_activation_height {
+        Some(height) => network
+            .with_nu8_activation_height(height)
+            .map_err(|e| anyhow!("{e}"))?,
+        None => network,
+    };
     let seed_fingerprint = hex_to_array::<32>(&req.seed_fingerprint_hex, "seed_fingerprint")?;
 
     // ── 1. Parse UFVK ─────────────────────────────────────────────────────────
@@ -706,7 +728,7 @@ where
         u32,
     )> = if !has_ironwood_spends {
         let derived = ufvk.p2pkh().and_then(|tpk| {
-            use zcash_transparent::keys::{IncomingViewingKey, TransparentKeyScope};
+            use zcash_keys::keys::transparent::{IncomingViewingKey, TransparentKeyScope};
             let ivk = tpk.derive_internal_ivk().ok()?;
             let (addr, index) = ivk.default_address();
             let pubkey = tpk
@@ -880,7 +902,7 @@ fn decode_ironwood_destination(
         Address::Unified(ua) => {
             if let Some(oa) = ua.orchard() {
                 Ok((IronwoodDestination::Ironwood(*oa), Some(address.to_owned())))
-            } else if let Some(ta) = ua.transparent() {
+            } else if let Some(ta) = ua.transparent().and_then(|r| r.legacy()) {
                 Ok((
                     IronwoodDestination::Transparent(*ta),
                     Some(address.to_owned()),
@@ -908,7 +930,7 @@ fn decode_transparent_inputs(
     account_pubkey: Option<&AccountPubKey>,
     dtos: &[TransparentInputDto],
 ) -> Result<Vec<TransparentInput>> {
-    use zcash_transparent::keys::{NonHardenedChildIndex, TransparentKeyScope};
+    use zcash_keys::keys::transparent::{NonHardenedChildIndex, TransparentKeyScope};
 
     dtos.iter()
         .map(|dto| {
@@ -1101,6 +1123,7 @@ mod tests {
             ufvk: Some("uview1bogus".into()),
             transparent_account_pubkey_hex: None,
             network: Some("mainnet".into()),
+            nu8_activation_height: None,
             regtest_activation_heights: None,
             seed_fingerprint_hex: "42".repeat(32),
             account_index: 0,
@@ -1115,12 +1138,82 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn nu8_activation_height_at_or_below_nu7_returns_error() {
+        let req = CraftRequest {
+            grpc_url: "https://127.0.0.1:1".into(),
+            ufvk: Some("uview1bogus".into()),
+            transparent_account_pubkey_hex: None,
+            network: Some("mainnet".into()),
+            nu8_activation_height: Some(3_543_405),
+            regtest_activation_heights: None,
+            seed_fingerprint_hex: "42".repeat(32),
+            account_index: 0,
+            fee_zat: 10_000,
+            spends: vec![],
+            transparent_inputs: vec![dummy_transparent_input()],
+            outputs: vec![dummy_output()],
+            anchor_height: Some(1),
+        };
+        let err = craft_transaction(req).await.unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("must be above the NU7 activation height"),
+            "got: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn nu8_activation_height_above_nu7_is_accepted() {
+        let req = CraftRequest {
+            grpc_url: "https://127.0.0.1:1".into(),
+            ufvk: Some("uview1bogus".into()),
+            transparent_account_pubkey_hex: None,
+            network: Some("mainnet".into()),
+            nu8_activation_height: Some(3_543_406),
+            regtest_activation_heights: None,
+            seed_fingerprint_hex: "42".repeat(32),
+            account_index: 0,
+            fee_zat: 10_000,
+            spends: vec![],
+            transparent_inputs: vec![dummy_transparent_input()],
+            outputs: vec![dummy_output()],
+            anchor_height: Some(1),
+        };
+        // The request gets past the network and on to the next check.
+        let err = craft_transaction(req).await.unwrap_err();
+        assert!(!err.to_string().contains("NU8"), "got: {err}");
+        assert!(!err.to_string().contains("regtest"), "got: {err}");
+    }
+
+    #[tokio::test]
+    async fn nu8_activation_height_on_regtest_returns_error() {
+        let req = CraftRequest {
+            grpc_url: "https://127.0.0.1:1".into(),
+            ufvk: Some("uview1bogus".into()),
+            transparent_account_pubkey_hex: None,
+            network: Some("regtest".into()),
+            nu8_activation_height: Some(10_000_000),
+            regtest_activation_heights: None,
+            seed_fingerprint_hex: "42".repeat(32),
+            account_index: 0,
+            fee_zat: 10_000,
+            spends: vec![],
+            transparent_inputs: vec![dummy_transparent_input()],
+            outputs: vec![dummy_output()],
+            anchor_height: Some(1),
+        };
+        let err = craft_transaction(req).await.unwrap_err();
+        assert!(err.to_string().contains("regtest"), "got: {err}");
+    }
+
+    #[tokio::test]
     async fn regtest_heights_with_named_network_returns_error() {
         let req = CraftRequest {
             grpc_url: "https://127.0.0.1:1".into(),
             ufvk: Some("uview1bogus".into()),
             transparent_account_pubkey_hex: None,
             network: Some("mainnet".into()),
+            nu8_activation_height: None,
             regtest_activation_heights: Some(RegtestActivationHeights {
                 nu7: Some(10),
                 ..Default::default()
@@ -1147,6 +1240,7 @@ mod tests {
             ufvk: Some("uview1bogus".into()),
             transparent_account_pubkey_hex: None,
             network: Some("regtest".into()),
+            nu8_activation_height: None,
             regtest_activation_heights: Some(RegtestActivationHeights {
                 nu6_3: Some(300),
                 nu7: Some(200),
@@ -1175,6 +1269,7 @@ mod tests {
             ufvk: Some("uview1bogus".into()),
             transparent_account_pubkey_hex: None,
             network: Some("mainnet".into()),
+            nu8_activation_height: None,
             regtest_activation_heights: None,
             seed_fingerprint_hex: "42".repeat(32),
             account_index: 0,
@@ -1198,6 +1293,7 @@ mod tests {
             ufvk: Some("this is not a UFVK".into()),
             transparent_account_pubkey_hex: None,
             network: Some("mainnet".into()),
+            nu8_activation_height: None,
             regtest_activation_heights: None,
             seed_fingerprint_hex: "42".repeat(32),
             account_index: 0,
@@ -1221,6 +1317,7 @@ mod tests {
             ufvk: Some("uview1bogus".into()),
             transparent_account_pubkey_hex: None,
             network: Some("mainnet".into()),
+            nu8_activation_height: None,
             regtest_activation_heights: None,
             seed_fingerprint_hex: "42".repeat(32),
             account_index: 0,
@@ -1274,6 +1371,7 @@ mod tests {
             ufvk: Some(keys.ufvk.clone()),
             transparent_account_pubkey_hex: None,
             network: Some("mainnet".into()),
+            nu8_activation_height: None,
             regtest_activation_heights: None,
             seed_fingerprint_hex: "42".repeat(32),
             account_index: 0,
@@ -1338,6 +1436,7 @@ mod tests {
             ufvk: Some(keys.ufvk.clone()),
             transparent_account_pubkey_hex: None,
             network: Some("mainnet".into()),
+            nu8_activation_height: None,
             regtest_activation_heights: None,
             seed_fingerprint_hex: "42".repeat(32),
             account_index: 0,
@@ -1409,6 +1508,7 @@ mod tests {
             ufvk: Some(ufvk_no_transparent),
             transparent_account_pubkey_hex: None,
             network: Some("mainnet".into()),
+            nu8_activation_height: None,
             regtest_activation_heights: None,
             seed_fingerprint_hex: "42".repeat(32),
             account_index: 0,
@@ -1459,6 +1559,7 @@ mod tests {
             ufvk: Some(ufvk_no_transparent),
             transparent_account_pubkey_hex: None,
             network: Some("mainnet".into()),
+            nu8_activation_height: None,
             regtest_activation_heights: None,
             seed_fingerprint_hex: "42".repeat(32),
             account_index: 0,
@@ -1508,7 +1609,7 @@ mod tests {
     /// account key derives at `(scope, index)`, so it passes the step-5
     /// verification and reaches the builder.
     fn owned_transparent_input(apk: &AccountPubKey, value_zat: u64) -> TransparentInputDto {
-        use zcash_transparent::keys::{
+        use zcash_keys::keys::transparent::{
             IncomingViewingKey, NonHardenedChildIndex, TransparentKeyScope,
         };
 
@@ -1559,6 +1660,7 @@ mod tests {
             ufvk,
             transparent_account_pubkey_hex,
             network: Some("mainnet".into()),
+            nu8_activation_height: None,
             regtest_activation_heights: None,
             seed_fingerprint_hex: "42".repeat(32),
             account_index: 0,
@@ -1717,6 +1819,7 @@ mod tests {
             ufvk: Some(keys.ufvk.clone()),
             transparent_account_pubkey_hex: None,
             network: Some("mainnet".into()),
+            nu8_activation_height: None,
             regtest_activation_heights: None,
             seed_fingerprint_hex: "42".repeat(32),
             account_index: 0,
@@ -1965,6 +2068,7 @@ mod tests {
             grpc_url: "https://127.0.0.1:1".into(),
             ufvk: "uview1bogus".into(),
             network: Some("mainnet".into()),
+            nu8_activation_height: None,
             regtest_activation_heights: None,
             seed_fingerprint_hex: "42".repeat(32),
             account_index: 0,
@@ -1984,6 +2088,7 @@ mod tests {
             grpc_url: "https://127.0.0.1:1".into(),
             ufvk: "uview1bogus".into(),
             network: Some("mainnet".into()),
+            nu8_activation_height: None,
             regtest_activation_heights: None,
             seed_fingerprint_hex: "42".repeat(32),
             account_index: 0,
@@ -2006,6 +2111,7 @@ mod tests {
             grpc_url: "https://127.0.0.1:1".into(),
             ufvk: "this is not a UFVK".into(),
             network: Some("mainnet".into()),
+            nu8_activation_height: None,
             regtest_activation_heights: None,
             seed_fingerprint_hex: "42".repeat(32),
             account_index: 0,
@@ -2028,6 +2134,7 @@ mod tests {
             grpc_url: "https://127.0.0.1:1".into(),
             ufvk: "uview1bogus".into(),
             network: Some("mainnet".into()),
+            nu8_activation_height: None,
             regtest_activation_heights: None,
             seed_fingerprint_hex: "42".repeat(32),
             account_index: 0,
@@ -2063,6 +2170,7 @@ mod tests {
             grpc_url: "https://127.0.0.1:1".into(),
             ufvk: keys.ufvk,
             network: Some("mainnet".into()),
+            nu8_activation_height: None,
             regtest_activation_heights: None,
             seed_fingerprint_hex: "42".repeat(32),
             account_index: 0,
@@ -2114,6 +2222,7 @@ mod tests {
             grpc_url: format!("https://127.0.0.1:{}", addr.port()),
             ufvk: keys.ufvk.clone(),
             network: Some("mainnet".into()),
+            nu8_activation_height: None,
             regtest_activation_heights: None,
             seed_fingerprint_hex: "42".repeat(32),
             account_index: 0,
@@ -2178,6 +2287,7 @@ mod tests {
             grpc_url: format!("https://127.0.0.1:{}", addr.port()),
             ufvk: keys.ufvk.clone(),
             network: Some("mainnet".into()),
+            nu8_activation_height: None,
             regtest_activation_heights: None,
             seed_fingerprint_hex: "42".repeat(32),
             account_index: 0,
@@ -2220,6 +2330,7 @@ mod tests {
     #[tokio::test]
     async fn ironwood_regtest_heights_with_named_network_returns_error() {
         let req = IronwoodCraftRequest {
+            nu8_activation_height: None,
             regtest_activation_heights: Some(RegtestActivationHeights {
                 nu7: Some(10),
                 ..Default::default()
@@ -2229,6 +2340,20 @@ mod tests {
         let err = craft_ironwood_transaction(req).await.unwrap_err();
         assert!(
             err.to_string().contains("only apply to \"regtest\""),
+            "got: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn ironwood_nu8_activation_height_at_or_below_nu7_returns_error() {
+        let req = IronwoodCraftRequest {
+            nu8_activation_height: Some(3_543_405),
+            ..public_to_ironwood_request(Some(1))
+        };
+        let err = craft_ironwood_transaction(req).await.unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("must be above the NU7 activation height"),
             "got: {err}"
         );
     }
@@ -2250,6 +2375,7 @@ mod tests {
             grpc_url: "https://127.0.0.1:1".into(),
             ufvk: keys.ufvk.clone(),
             network: Some("mainnet".into()),
+            nu8_activation_height: None,
             regtest_activation_heights: None,
             seed_fingerprint_hex: "42".repeat(32),
             account_index: 0,

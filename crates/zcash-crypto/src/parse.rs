@@ -319,7 +319,7 @@ fn parse_global(pczt: &Pczt) -> Result<ParsedGlobal, Error> {
 // ─── transparent ─────────────────────────────────────────────────────────────
 
 fn convert_transparent_input(
-    input: &zcash_transparent::pczt::Input,
+    input: &zcash_transparent::pczt::Input<zcash_protocol::value::Zatoshis>,
 ) -> Result<ParsedTransparentInput, String> {
     // The device signs exactly one key per transparent input, so the PCZT must
     // carry exactly one `bip32_derivation` entry.
@@ -327,7 +327,7 @@ fn convert_transparent_input(
         .ok_or_else(|| "transparent input requires exactly one bip32_derivation".to_string())?;
 
     Ok(ParsedTransparentInput {
-        prevout_txid: (*input.prevout_txid()).into(),
+        prevout_txid: *input.prevout_txid(),
         prevout_index: *input.prevout_index(),
         sequence: *input.sequence(),
         value: input.value().into_u64(),
@@ -338,7 +338,7 @@ fn convert_transparent_input(
 }
 
 fn convert_transparent_output(
-    output: &zcash_transparent::pczt::Output,
+    output: &zcash_transparent::pczt::Output<zcash_protocol::value::Zatoshis>,
     coin_type: u32,
 ) -> Result<ParsedTransparentOutput, String> {
     let script_pubkey = output.script_pubkey().to_bytes();
@@ -672,7 +672,8 @@ fn user_address_receivers(
                 typecode: 0x03,
                 receiver: b.to_vec(),
             },
-            UnifiedReceiver::Unknown { .. } => return Ok(None),
+            // A post-quantum P2SH receiver has no typecode the device can describe yet.
+            UnifiedReceiver::PqP2sh(_) | UnifiedReceiver::Unknown { .. } => return Ok(None),
         });
     }
     others.sort_by_key(|r| r.typecode);

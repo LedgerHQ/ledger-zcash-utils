@@ -64,6 +64,16 @@ mod tests {
         );
     }
 
+    /// NU8 changes neither Orchard-family protocol revision, so it proves and verifies
+    /// with the NU6.3 generation too.
+    #[test]
+    fn nu8_keeps_the_nu6_3_generation() {
+        assert_eq!(
+            orchard_circuit_version_for(BranchId::Nu8),
+            OrchardCircuitVersion::PostNu6_3
+        );
+    }
+
     /// Branches with no Orchard pool at all must not be treated as NU6.3.
     #[test]
     fn pre_orchard_branches_fall_back_to_the_old_generation() {

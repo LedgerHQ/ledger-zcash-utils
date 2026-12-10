@@ -212,6 +212,12 @@ Scanning is not gated by `orchardOnly`: `ShieldedTransaction.ironwoodNotes` is p
 
 What that support is tested against is worth knowing, since the pool is young. Witness computation is checked offline against a real Ironwood anchor captured from a public testnet node, scanning from the NU6.3 testnet activation height. Trial decryption is exercised against a synthetic Ironwood action built from the `orchard` note-encryption API — genuine cryptography, but not a real on-chain transaction, because no Ironwood transaction addressed to a key we hold has been available to capture as a fixture.
 
+## NU8
+
+NU8 brings the consensus branch id of ZIP 280 and makes v7 (ZIP 248) transactions valid alongside v5 and v6. The crates it rests on are pre-releases, taken from one revision through `[patch.crates-io]`, and that revision schedules NU8 on testnet only.
+
+Scanning reads v7 transactions like the others, so funds a sender pays with v7 are found without a rescan, and their fee is the one the transaction commits to. The builders never emit v7: `buildTransaction` keeps V5 and `buildIronwoodTransaction` keeps V6, both still valid under NU8. Until the mainnet height ships in a release, a wallet passes it as `nu8ActivationHeight` to either builder; see [`docs/ffi-node.md`](docs/ffi-node.md#an-nu8-activation-height-the-package-does-not-carry).
+
 ## Documentation
 
 - [`docs/architecture.md`](docs/architecture.md) — crate layout, dependency graph, design decisions

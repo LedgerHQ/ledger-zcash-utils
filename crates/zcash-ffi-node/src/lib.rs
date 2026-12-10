@@ -333,7 +333,7 @@ pub struct TransparentInputJs {
 /// Regtest activation heights a local node was started with, one optional
 /// height per network upgrade. Each height given replaces the canonical
 /// regtest value (Overwinter through Canopy at 1, NU5 through NU6.3 at 2, NU7
-/// unscheduled); each one omitted keeps it. Lets the builder pick the same
+/// and NU8 unscheduled); each one omitted keeps it. Lets the builder pick the same
 /// branch id, and cap the expiry height at the same upcoming activation, as a
 /// node whose `activation_heights` differ from the canonical set.
 #[napi(object)]
@@ -352,6 +352,7 @@ pub struct RegtestActivationHeightsJs {
     #[napi(js_name = "nu6_3")]
     pub nu6_3: Option<u32>,
     pub nu7: Option<u32>,
+    pub nu8: Option<u32>,
 }
 
 impl From<RegtestActivationHeightsJs> for zcash_crypto::network::RegtestActivationHeights {
@@ -368,6 +369,7 @@ impl From<RegtestActivationHeightsJs> for zcash_crypto::network::RegtestActivati
             nu6_2: h.nu6_2,
             nu6_3: h.nu6_3,
             nu7: h.nu7,
+            nu8: h.nu8,
         }
     }
 }
@@ -403,6 +405,13 @@ pub struct BuildTransactionParams {
     /// when its schedule differs from the canonical regtest set. Refused with
     /// any other network.
     pub regtest_activation_heights: Option<RegtestActivationHeightsJs>,
+    /// NU8 activation height on `"mainnet"` or `"testnet"`, in place of the
+    /// height this package carries for that network, if any: from that height,
+    /// the transaction is built under the NU8 consensus branch id, and before
+    /// it, its expiry stays below it. Must be above the network's NU7 activation
+    /// height. Refused with `"regtest"`, whose schedule sets NU8 through
+    /// `regtestActivationHeights`.
+    pub nu8_activation_height: Option<u32>,
     /// 64-char hex (32 bytes): ZIP-32 seed fingerprint of the wallet seed,
     /// read from the device. Stamped onto each real spend so the device can
     /// confirm the PCZT belongs to its seed before signing.
@@ -515,6 +524,7 @@ pub async fn build_transaction(
         transparent_account_pubkey_hex: params.transparent_account_pubkey,
         network: params.network,
         regtest_activation_heights: params.regtest_activation_heights.map(Into::into),
+        nu8_activation_height: params.nu8_activation_height,
         seed_fingerprint_hex: params.seed_fingerprint,
         account_index: params.account_index,
         fee_zat: parse_u64(&params.fee_zat, "fee_zat")?,
@@ -593,6 +603,13 @@ pub struct BuildIronwoodTransactionParams {
     /// when its schedule differs from the canonical regtest set. Refused with
     /// any other network.
     pub regtest_activation_heights: Option<RegtestActivationHeightsJs>,
+    /// NU8 activation height on `"mainnet"` or `"testnet"`, in place of the
+    /// height this package carries for that network, if any: from that height,
+    /// the transaction is built under the NU8 consensus branch id, and before
+    /// it, its expiry stays below it. Must be above the network's NU7 activation
+    /// height. Refused with `"regtest"`, whose schedule sets NU8 through
+    /// `regtestActivationHeights`.
+    pub nu8_activation_height: Option<u32>,
     /// 64-char hex (32 bytes): ZIP-32 seed fingerprint of the wallet seed,
     /// read from the device. Stamped onto each real spend so the device can
     /// confirm the PCZT belongs to its seed before signing.
@@ -706,6 +723,7 @@ pub async fn build_ironwood_transaction(
         ufvk: params.ufvk,
         network: params.network,
         regtest_activation_heights: params.regtest_activation_heights.map(Into::into),
+        nu8_activation_height: params.nu8_activation_height,
         seed_fingerprint_hex: params.seed_fingerprint,
         account_index: params.account_index,
         fee_zat: parse_u64(&params.fee_zat, "fee_zat")?,

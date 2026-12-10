@@ -24,30 +24,31 @@ license = "Apache-2.0"
 
 # Zcash ecosystem
 #
-# The librustzcash crates below are pinned exactly to the first stable releases that carry the
-# NU7 mainnet activation height (3543405) and the ZIP 259 branch id. They depend on one another
-# with exact (`=`) requirements, so the whole set moves together.
+# The librustzcash crates below are pinned exactly to the pre-releases that carry the NU8
+# consensus branch id (ZIP 280) and parse v7 transactions (ZIP 248), both valid from NU8. They
+# depend on one another with exact (`=`) requirements, so the whole set moves together; swap them
+# for the stable releases once those ship, together with the [patch.crates-io] block below.
 zcash_client_backend  = { version = "=0.25.0", default-features = false }
-zcash_keys            = { version = "=0.17.0", features = ["orchard", "sapling"] }
+zcash_keys            = { version = "=0.18.0-pre.0", features = ["orchard", "sapling"] }
 # Note: `transparent-inputs` is now a default feature of zcash-crypto.
-zcash_address         = "=0.14.0"
+zcash_address         = "=0.15.0-pre.0"
 zcash_note_encryption = "0.5.1"
-zcash_primitives      = { version = "=0.31.0", default-features = false }
+zcash_primitives      = { version = "=0.32.0-pre.0", default-features = false }
 # Transparent-pool address + script types; pulled by zcash_primitives internally
 # under the local alias `transparent`. We depend on it directly to avoid that alias.
-zcash_transparent     = "=0.11.0"
-zcash_protocol        = { version = "=0.11.0", features = ["local-consensus"] }
+zcash_transparent     = "=0.13.0-pre.0"
+zcash_protocol        = { version = "=0.12.0-pre.0", features = ["local-consensus"] }
 zip32                 = "0.3"
-orchard               = { version = "0.16", default-features = false }
-sapling-crypto        = { version = "0.9", default-features = false }
+orchard               = { version = "=0.17.0-pre.0", default-features = false }
+sapling-crypto        = { version = "=0.10.0-pre.0", default-features = false }
 # Field-element trait (`PrimeField::to_repr`) used to serialize the Orchard
 # spend-auth randomizer `alpha` back to bytes when parsing a PCZT. Pinned to the
 # same 0.14 line that `orchard` already depends on (no lockfile churn).
 ff                    = "0.14"
 # Transparent script (de)serialization: the `Evaluable::to_bytes` trait used to
-# read a PCZT input/output `script_pubkey` back to raw bytes. Pinned to the 0.6
-# line already pulled transitively by `zcash_transparent`.
-zcash_script          = "0.6"
+# read a PCZT input/output `script_pubkey` back to raw bytes. Pinned to the pre-release
+# that `zcash_transparent` already pulls.
+zcash_script          = "=0.7.0-pre.0"
 
 # Async / gRPC (only zcash-sync and its dependents need these)
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
@@ -85,7 +86,8 @@ shardtree             = "0.8"
 # Pinned exactly: this defines the byte stream the firmware parses, so it moves only as a
 # deliberate, tested step — never as a side effect of `cargo update`. 0.10 keeps the 0.9
 # encodings (v1 whenever the content fits it, v2 otherwise) and their field layout; it moves
-# with the librustzcash set above.
+# with the librustzcash set above, and comes from the revision the [patch.crates-io] block
+# names, whose field layout is still that of 0.10.
 pczt = { version = "=0.10.0", default-features = false, features = [
     "std", "orchard", "transparent", "zcp-builder", "io-finalizer", "prover",
     "signer", "tx-extractor", "spend-finalizer",
@@ -110,6 +112,25 @@ assert_cmd = "2"
 # Server-side prost codec for the mock gRPC endpoint in the zcash-ffi-mobile tests;
 # same line as the dev-dependency in zcash-sync.
 tonic-prost = "0.14"
+
+# The pre-releases above leave the NU8 activation height unset on both networks, and pczt has no
+# release built on them. Every librustzcash crate in the graph therefore comes from one revision
+# that sets the testnet NU8 height and builds pczt and zcash_client_backend on the same set: a
+# crate left on crates.io would pull a second copy of the others and split their types. Mainnet
+# NU8 stays unset there; callers supply it per request. Remove this block when the set moves to
+# stable releases that know NU8.
+[patch.crates-io]
+equihash             = { git = "https://github.com/zcashlabs/librustzcash.git", rev = "6a702cc3075225fc5b6732263f51093d8c12eac0" }
+f4jumble             = { git = "https://github.com/zcashlabs/librustzcash.git", rev = "6a702cc3075225fc5b6732263f51093d8c12eac0" }
+pczt                 = { git = "https://github.com/zcashlabs/librustzcash.git", rev = "6a702cc3075225fc5b6732263f51093d8c12eac0" }
+zcash_address        = { git = "https://github.com/zcashlabs/librustzcash.git", rev = "6a702cc3075225fc5b6732263f51093d8c12eac0" }
+zcash_client_backend = { git = "https://github.com/zcashlabs/librustzcash.git", rev = "6a702cc3075225fc5b6732263f51093d8c12eac0" }
+zcash_encoding       = { git = "https://github.com/zcashlabs/librustzcash.git", rev = "6a702cc3075225fc5b6732263f51093d8c12eac0" }
+zcash_keys           = { git = "https://github.com/zcashlabs/librustzcash.git", rev = "6a702cc3075225fc5b6732263f51093d8c12eac0" }
+zcash_primitives     = { git = "https://github.com/zcashlabs/librustzcash.git", rev = "6a702cc3075225fc5b6732263f51093d8c12eac0" }
+zcash_protocol       = { git = "https://github.com/zcashlabs/librustzcash.git", rev = "6a702cc3075225fc5b6732263f51093d8c12eac0" }
+zcash_transparent    = { git = "https://github.com/zcashlabs/librustzcash.git", rev = "6a702cc3075225fc5b6732263f51093d8c12eac0" }
+zip321               = { git = "https://github.com/zcashlabs/librustzcash.git", rev = "6a702cc3075225fc5b6732263f51093d8c12eac0" }
 
 [profile.release]
 strip = true

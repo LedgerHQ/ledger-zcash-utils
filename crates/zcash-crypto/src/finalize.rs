@@ -98,7 +98,7 @@ fn post_nu6_3_verifying_key() -> &'static VerifyingKey {
 /// An unrecognised branch id falls back to the pre-NU6.3 key; extraction then
 /// fails on the proof rather than here, which is the same outcome as passing a
 /// mismatched key and keeps this selection infallible.
-fn verifying_key_for(consensus_branch_id: u32) -> &'static VerifyingKey {
+pub(crate) fn verifying_key_for(consensus_branch_id: u32) -> &'static VerifyingKey {
     let circuit_version = BranchId::try_from(consensus_branch_id)
         .ok()
         .map(orchard_circuit_version_for);
@@ -869,12 +869,14 @@ mod tests {
         let transparent = tx
             .transparent_bundle()
             .expect("mixed tx must carry a transparent bundle");
-        assert_eq!(transparent.vin.len(), 1, "exactly one transparent input");
+        assert_eq!(transparent.vin().len(), 1, "exactly one transparent input");
         // A finalized P2PKH `script_sig` (`<sig> <pubkey>`) is ~107 bytes; an empty
         // script serializes to a single CompactSize `0x00` byte. `> 1` therefore
         // confirms the SpendFinalizer assembled a real `script_sig`.
         assert!(
-            transparent.vin[0].script_sig().serialized_size() > 1,
+            zcash_primitives::transaction::components::transparent::script_serialized_size(
+                transparent.vin()[0].script_sig()
+            ) > 1,
             "transparent input must have a finalized (non-empty) script_sig"
         );
         assert!(
@@ -1604,9 +1606,11 @@ mod tests {
         let transparent = tx
             .transparent_bundle()
             .expect("mixed V6 tx must carry a transparent bundle");
-        assert_eq!(transparent.vin.len(), 1, "exactly one transparent input");
+        assert_eq!(transparent.vin().len(), 1, "exactly one transparent input");
         assert!(
-            transparent.vin[0].script_sig().serialized_size() > 1,
+            zcash_primitives::transaction::components::transparent::script_serialized_size(
+                transparent.vin()[0].script_sig()
+            ) > 1,
             "transparent input must have a finalized (non-empty) script_sig"
         );
     }

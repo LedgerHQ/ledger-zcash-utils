@@ -46,6 +46,11 @@ pub fn parse_network(s: Option<&str>) -> Result<Network, Error> {
 pub enum AnyZcashNetwork {
     /// A named, real-world network (mainnet or testnet).
     Named(Network),
+    /// A named network whose NU8 activation height comes from the caller, so a
+    /// wallet can follow an activation scheduled after this crate was released.
+    /// Every other upgrade keeps the network's own height. Built with
+    /// [`AnyZcashNetwork::with_nu8_activation_height`].
+    NamedWithNu8 { network: Network, nu8: BlockHeight },
     /// A caller-configured local network (regtest).
     Local(LocalNetwork),
 }
@@ -54,6 +59,7 @@ impl Parameters for AnyZcashNetwork {
     fn network_type(&self) -> NetworkType {
         match self {
             AnyZcashNetwork::Named(network) => network.network_type(),
+            AnyZcashNetwork::NamedWithNu8 { network, .. } => network.network_type(),
             // Kept as `LocalNetwork`'s own `Regtest` (pure delegation), even
             // though `zcash_protocol`'s blanket `NetworkConstants` impl derives
             // `coin_type()` from exactly this value: `zcash_address::Address::decode`
@@ -73,7 +79,44 @@ impl Parameters for AnyZcashNetwork {
     fn activation_height(&self, nu: NetworkUpgrade) -> Option<BlockHeight> {
         match self {
             AnyZcashNetwork::Named(network) => network.activation_height(nu),
+            AnyZcashNetwork::NamedWithNu8 { nu8, .. } if nu == NetworkUpgrade::Nu8 => Some(*nu8),
+            AnyZcashNetwork::NamedWithNu8 { network, .. } => network.activation_height(nu),
             AnyZcashNetwork::Local(network) => network.activation_height(nu),
+        }
+    }
+}
+
+impl AnyZcashNetwork {
+    /// This network with NU8 activating at `height`, in place of the network's
+    /// own NU8 height, if it has one.
+    ///
+    /// Only a named network takes it: a regtest schedule sets NU8 through
+    /// [`RegtestActivationHeights::nu8`] like every other upgrade.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Derivation`] for a regtest network, or if `height` is
+    /// not above the network's NU7 activation height: NU8 follows NU7, so a
+    /// lower value can only be a mistake, and building on it would sign under a
+    /// branch id the chain does not yet accept.
+    pub fn with_nu8_activation_height(self, height: u32) -> Result<Self, Error> {
+        let network =
+            match self {
+                AnyZcashNetwork::Named(network) | AnyZcashNetwork::NamedWithNu8 { network, .. } => {
+                    network
+                }
+                AnyZcashNetwork::Local(_) => return Err(Error::Derivation(
+                    "an NU8 activation height applies to mainnet or testnet; a regtest schedule \
+                     sets it through its activation heights"
+                        .to_string(),
+                )),
+            };
+        let nu8 = BlockHeight::from_u32(height);
+        match network.activation_height(NetworkUpgrade::Nu7) {
+            Some(nu7) if nu8 > nu7 => Ok(AnyZcashNetwork::NamedWithNu8 { network, nu8 }),
+            nu7 => Err(Error::Derivation(format!(
+                "NU8 activation height {height} must be above the NU7 activation height ({nu7:?})"
+            ))),
         }
     }
 }
@@ -113,6 +156,8 @@ pub const ZCASH_REGTEST: LocalNetwork = LocalNetwork {
     // `nuparams` schedule it, which a caller then mirrors with
     // `RegtestActivationHeights::nu7`.
     nu7: None,
+    // Likewise, through `RegtestActivationHeights::nu8`.
+    nu8: None,
 };
 
 /// Caller-supplied regtest activation heights, one per network upgrade.
@@ -136,6 +181,7 @@ pub struct RegtestActivationHeights {
     pub nu6_2: Option<u32>,
     pub nu6_3: Option<u32>,
     pub nu7: Option<u32>,
+    pub nu8: Option<u32>,
 }
 
 impl RegtestActivationHeights {
@@ -174,6 +220,7 @@ impl RegtestActivationHeights {
             nu6_2: pick("nu6_2", self.nu6_2, base.nu6_2)?,
             nu6_3: pick("nu6_3", self.nu6_3, base.nu6_3)?,
             nu7: pick("nu7", self.nu7, base.nu7)?,
+            nu8: pick("nu8", self.nu8, base.nu8)?,
         };
 
         let schedule = [
@@ -188,6 +235,7 @@ impl RegtestActivationHeights {
             ("nu6_2", local.nu6_2),
             ("nu6_3", local.nu6_3),
             ("nu7", local.nu7),
+            ("nu8", local.nu8),
         ];
         for pair in schedule.windows(2) {
             let ((prev_name, prev), (name, cur)) = (pair[0], pair[1]);
@@ -518,5 +566,105 @@ mod tests {
         let local = heights.to_local_network().unwrap();
         assert_eq!(local.nu7, Some(BlockHeight::from_u32(2)));
         assert_eq!(local.nu6_3, Some(BlockHeight::from_u32(2)));
+    }
+
+    #[test]
+    fn test_nu8_override_sets_only_the_nu8_height() {
+        let nu7 = Network::MainNetwork
+            .activation_height(NetworkUpgrade::Nu7)
+            .unwrap();
+        let height = u32::from(nu7) + 1_000;
+        let network = AnyZcashNetwork::Named(Network::MainNetwork)
+            .with_nu8_activation_height(height)
+            .unwrap();
+        assert_eq!(
+            network.activation_height(NetworkUpgrade::Nu8),
+            Some(BlockHeight::from_u32(height))
+        );
+        assert_eq!(network.activation_height(NetworkUpgrade::Nu7), Some(nu7));
+        assert_eq!(network.network_type(), NetworkType::Main);
+        assert!(!network.is_nu_active(NetworkUpgrade::Nu8, BlockHeight::from_u32(height - 1)));
+        assert!(network.is_nu_active(NetworkUpgrade::Nu8, BlockHeight::from_u32(height)));
+    }
+
+    #[test]
+    fn test_nu8_override_replaces_the_testnet_height() {
+        let built_in = Network::TestNetwork
+            .activation_height(NetworkUpgrade::Nu8)
+            .expect("the pinned zcash_protocol schedules NU8 on testnet");
+        let height = u32::from(built_in) - 1;
+        let network = AnyZcashNetwork::Named(Network::TestNetwork)
+            .with_nu8_activation_height(height)
+            .unwrap();
+        assert_eq!(
+            network.activation_height(NetworkUpgrade::Nu8),
+            Some(BlockHeight::from_u32(height))
+        );
+        assert_eq!(network.network_type(), NetworkType::Test);
+    }
+
+    #[test]
+    fn test_nu8_override_applied_twice_keeps_the_last_height() {
+        let nu7 = u32::from(
+            Network::MainNetwork
+                .activation_height(NetworkUpgrade::Nu7)
+                .unwrap(),
+        );
+        let network = AnyZcashNetwork::Named(Network::MainNetwork)
+            .with_nu8_activation_height(nu7 + 10)
+            .unwrap()
+            .with_nu8_activation_height(nu7 + 20)
+            .unwrap();
+        assert_eq!(
+            network,
+            AnyZcashNetwork::NamedWithNu8 {
+                network: Network::MainNetwork,
+                nu8: BlockHeight::from_u32(nu7 + 20),
+            }
+        );
+    }
+
+    #[test]
+    fn test_nu8_override_rejects_a_height_at_or_below_nu7() {
+        for network in [Network::MainNetwork, Network::TestNetwork] {
+            let nu7 = u32::from(network.activation_height(NetworkUpgrade::Nu7).unwrap());
+            for height in [0, nu7 - 1, nu7] {
+                let err = AnyZcashNetwork::Named(network)
+                    .with_nu8_activation_height(height)
+                    .unwrap_err();
+                assert!(
+                    err.to_string()
+                        .contains("must be above the NU7 activation height"),
+                    "{network:?} at {height}: {err}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_nu8_override_rejects_regtest() {
+        let err = AnyZcashNetwork::Local(ZCASH_REGTEST)
+            .with_nu8_activation_height(10_000_000)
+            .unwrap_err();
+        assert!(err.to_string().contains("regtest"), "{err}");
+    }
+
+    #[test]
+    fn test_regtest_heights_schedule_nu8_after_nu7() {
+        let heights = RegtestActivationHeights {
+            nu7: Some(10),
+            nu8: Some(20),
+            ..Default::default()
+        };
+        let local = heights.to_local_network().unwrap();
+        assert_eq!(local.nu8, Some(BlockHeight::from_u32(20)));
+
+        let out_of_order = RegtestActivationHeights {
+            nu7: Some(20),
+            nu8: Some(10),
+            ..Default::default()
+        };
+        let err = out_of_order.to_local_network().unwrap_err();
+        assert!(err.to_string().contains("nu8"), "{err}");
     }
 }
