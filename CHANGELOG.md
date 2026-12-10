@@ -1,5 +1,15 @@
 # @ledgerhq/zcash-utils
 
+## 2.13.0
+
+### Minor Changes
+
+- e3263fe: Expose the rest of the read path in `@ledgerhq/zcash-utils-react-native`: chunked scans (`syncStart`, `syncFinish`, `syncCancel` and `syncFree`, with the scan handle passed as a decimal string), `findBlockHeight` and `transactionDetails`. The desktop packages are unchanged.
+
+### Patch Changes
+
+- dbe0f32: Compile Linux x86_64 C dependencies with `-march=x86-64 -mtune=generic`, so the addon does not emit unguarded AVX/AVX2 instructions and crash with `SIGILL` (exit code 132) on pre-Haswell or non-AVX2 CPUs.
+
 ## 2.12.0
 
 ### Minor Changes
