@@ -1,6 +1,6 @@
 {
   "name": "@ledgerhq/zcash-utils-win32-arm64-msvc",
-  "version": "2.13.0",
+  "version": "2.14.0",
   "os": [
     "win32"
   ],
