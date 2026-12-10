@@ -114,7 +114,8 @@ const result: BuildTransactionResult = await buildTransaction({
 // The expiry is the upstream builder's default for the target block, lowered to
 // one block below the next network upgrade when one is ahead. "Ahead" means an
 // upgrade the bundled consensus parameters give a height for: the current
-// `zcash_protocol` pin gives NU7's height on both mainnet and testnet. When the cap
+// `zcash_protocol` pin gives NU7's height on both mainnet and testnet, and NU8's on
+// testnet only (see `nu8ActivationHeight` below for mainnet). When the cap
 // leaves fewer than 8 blocks of validity (zcashd's 3-block expiring-soon rule, plus 5
 // blocks for signing on the device) the craft is refused with an error whose
 // message contains `expiry too close to activation`; retry once the upgrade has
@@ -133,7 +134,7 @@ console.log(result.pcztHex);
 
 #### Regtest nodes with their own activation schedule
 
-`network: "regtest"` assumes the canonical regtest schedule: Overwinter through Canopy at height 1, NU5 through NU6.3 at height 2, NU7 unscheduled. A local node started with other `activation_heights` must pass them as `regtestActivationHeights`, so the builder picks the branch id that node enforces and caps the expiry before the upgrade it has scheduled. Each height given replaces the canonical value and each omitted one keeps it. The schedule is refused if a height is 0, if an upgrade activates before its predecessor, or if any other network is named.
+`network: "regtest"` assumes the canonical regtest schedule: Overwinter through Canopy at height 1, NU5 through NU6.3 at height 2, NU7 and NU8 unscheduled. A local node started with other `activation_heights` must pass them as `regtestActivationHeights`, so the builder picks the branch id that node enforces and caps the expiry before the upgrade it has scheduled. Each height given replaces the canonical value and each omitted one keeps it. The schedule is refused if a height is 0, if an upgrade activates before its predecessor, or if any other network is named.
 
 ```typescript
 const result = await buildTransaction({
@@ -144,6 +145,20 @@ const result = await buildTransaction({
 ```
 
 `buildIronwoodTransaction` takes the same field.
+
+#### An NU8 activation height the package does not carry
+
+On `"mainnet"` or `"testnet"`, `nu8ActivationHeight` replaces the NU8 height the bundled consensus parameters give that network, if any: mainnet has none in this release. A wallet that learns the height from its own configuration can then follow an activation scheduled after the release. From that height the transaction is built under the NU8 consensus branch id, and before it the expiry is capped one block below it, like any other upcoming activation. The height must be above the network's NU7 activation height; a lower one, or the field on `"regtest"` (whose schedule sets NU8 through `regtestActivationHeights`), is refused.
+
+```typescript
+const result = await buildTransaction({
+  // ...same fields as above
+  network: "mainnet",
+  nu8ActivationHeight: remoteConfig.nu8.activationHeight ?? undefined,
+});
+```
+
+`buildIronwoodTransaction` takes the same field. Scanning needs no such height: it reads each transaction's own version, and parses v7 (ZIP 248) transactions as well as v5 and v6.
 
 #### Transparent-only sends: no UFVK
 

@@ -223,7 +223,7 @@ export interface TransparentInputJs {
  * Regtest activation heights a local node was started with, one optional
  * height per network upgrade. Each height given replaces the canonical
  * regtest value (Overwinter through Canopy at 1, NU5 through NU6.3 at 2, NU7
- * unscheduled); each one omitted keeps it. Lets the builder pick the same
+ * and NU8 unscheduled); each one omitted keeps it. Lets the builder pick the same
  * branch id, and cap the expiry height at the same upcoming activation, as a
  * node whose `activation_heights` differ from the canonical set.
  */
@@ -239,6 +239,7 @@ export interface RegtestActivationHeightsJs {
   nu6_2?: number
   nu6_3?: number
   nu7?: number
+  nu8?: number
 }
 /**
  * Arguments for [`build_transaction`].
@@ -278,6 +279,15 @@ export interface BuildTransactionParams {
    * any other network.
    */
   regtestActivationHeights?: RegtestActivationHeightsJs
+  /**
+   * NU8 activation height on `"mainnet"` or `"testnet"`, in place of the
+   * height this package carries for that network, if any: from that height,
+   * the transaction is built under the NU8 consensus branch id, and before
+   * it, its expiry stays below it. Must be above the network's NU7 activation
+   * height. Refused with `"regtest"`, whose schedule sets NU8 through
+   * `regtestActivationHeights`.
+   */
+  nu8ActivationHeight?: number
   /**
    * 64-char hex (32 bytes): ZIP-32 seed fingerprint of the wallet seed,
    * read from the device. Stamped onto each real spend so the device can
@@ -391,6 +401,15 @@ export interface BuildIronwoodTransactionParams {
    * any other network.
    */
   regtestActivationHeights?: RegtestActivationHeightsJs
+  /**
+   * NU8 activation height on `"mainnet"` or `"testnet"`, in place of the
+   * height this package carries for that network, if any: from that height,
+   * the transaction is built under the NU8 consensus branch id, and before
+   * it, its expiry stays below it. Must be above the network's NU7 activation
+   * height. Refused with `"regtest"`, whose schedule sets NU8 through
+   * `regtestActivationHeights`.
+   */
+  nu8ActivationHeight?: number
   /**
    * 64-char hex (32 bytes): ZIP-32 seed fingerprint of the wallet seed,
    * read from the device. Stamped onto each real spend so the device can

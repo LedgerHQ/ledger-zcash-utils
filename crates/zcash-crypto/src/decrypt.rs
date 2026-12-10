@@ -540,16 +540,17 @@ pub fn full_decrypt_tx_with_ufvk(
         .transparent_bundle()
         .map(|b| {
             (
-                b.vout.iter().map(|o| o.value().into_u64() as i64).sum(),
-                !b.vin.is_empty(),
+                b.vout().iter().map(|o| o.value().into_u64() as i64).sum(),
+                !b.vin().is_empty(),
             )
         })
         .unwrap_or((0, false));
 
     // Use TransactionData::fee_paid for an accurate protocol-level fee calculation.
-    // For fully-shielded transactions this gives the exact fee. For transactions
-    // with transparent inputs we don't have prevout values from compact blocks,
-    // so get_prevout returns None and fee_paid returns Ok(None) → we fall back to 0.
+    // For fully-shielded transactions, and for any v7 transaction (which commits to
+    // its fee), this gives the exact fee. For earlier transactions with transparent
+    // inputs we don't have prevout values from compact blocks, so get_prevout
+    // returns None and fee_paid returns Ok(None) → we fall back to 0.
     let fee_zatoshis = tx
         .into_data()
         .fee_paid(|_outpoint| -> Result<Option<Zatoshis>, BalanceError> { Ok(None) })
@@ -1501,5 +1502,148 @@ mod tests {
         assert!(tx.orchard_outputs.is_empty());
         assert_eq!(tx.ironwood_outputs.len(), 1);
         assert_eq!(tx.ironwood_outputs[0].pool, ShieldedPool::Ironwood);
+    }
+
+    // ── v7 (ZIP 248) ──────────────────────────────────────────────────────────
+
+    /// Builds, proves, signs and extracts a v7 transaction mined at the testnet NU8
+    /// height: one transparent P2PKH input, and an Ironwood output of `out_value`
+    /// paying Alice's first external address (an Orchard bundle may no longer pay
+    /// another wallet from NU6.3). Returns the transaction bytes, its height and the
+    /// fee it commits to.
+    fn alice_v7_transaction(out_value: u64) -> (Vec<u8>, BlockHeight, u64) {
+        use pczt::roles::{
+            creator::Creator, io_finalizer::IoFinalizer, prover::Prover, signer::Signer,
+            spend_finalizer::SpendFinalizer, tx_extractor::TransactionExtractor,
+        };
+        use rand::rngs::SysRng;
+        use rand_core::UnwrapErr;
+        use zcash_primitives::transaction::{
+            builder::{BuildConfig, Builder, BundlePadding, PcztResult},
+            fees::zip317,
+            TxVersion,
+        };
+        use zcash_protocol::{
+            consensus::{NetworkUpgrade, Parameters},
+            memo::MemoBytes,
+            value::Zatoshis,
+        };
+        use zcash_transparent::{
+            address::TransparentAddress,
+            bundle::{OutPoint, TxOut},
+        };
+
+        let network = Network::TestNetwork;
+        let height = network
+            .activation_height(NetworkUpgrade::Nu8)
+            .expect("the pinned zcash_protocol schedules NU8 on testnet");
+        let ufvk = UnifiedFullViewingKey::decode(&network, ALICE_UFVK).unwrap();
+        let recipient = ufvk
+            .orchard()
+            .unwrap()
+            .address_at(0u32, orchard::keys::Scope::External);
+
+        let t_sk = secp256k1::SecretKey::from_secret_bytes([0x07u8; 32]).unwrap();
+        let t_pk = secp256k1::PublicKey::from_secret_key(&t_sk);
+        let coin_value = 1_000_000u64;
+        let coin = TxOut::new(
+            Zatoshis::from_u64(coin_value).unwrap(),
+            TransparentAddress::from_pubkey(&t_pk).script().into(),
+        );
+
+        let mut builder = Builder::new(
+            network,
+            height,
+            BuildConfig::Standard {
+                sapling_anchor: None,
+                orchard_anchor: None,
+                ironwood_anchor: Some(orchard::Anchor::empty_tree()),
+                orchard_padding: BundlePadding::DEFAULT,
+                ironwood_padding: BundlePadding::DEFAULT,
+            },
+        );
+        builder
+            .propose_version::<zip317::FeeRule>(TxVersion::V7)
+            .unwrap();
+        builder
+            .add_transparent_p2pkh_input(t_pk, OutPoint::new([0x09u8; 32], 0), coin)
+            .unwrap();
+        builder
+            .add_ironwood_output::<zip317::FeeRule>(
+                None,
+                recipient,
+                Zatoshis::from_u64(out_value).unwrap(),
+                MemoBytes::empty(),
+            )
+            .unwrap();
+        let fee = u64::from(builder.get_fee(&zip317::FeeRule::standard()).unwrap());
+        // The rest of the coin goes back to Alice too, in the second padded action.
+        builder
+            .add_ironwood_output::<zip317::FeeRule>(
+                None,
+                recipient,
+                Zatoshis::from_u64(coin_value - out_value - fee).unwrap(),
+                MemoBytes::empty(),
+            )
+            .unwrap();
+        let PcztResult { pczt_parts, .. } = builder
+            .build_for_pczt(UnwrapErr(SysRng), &zip317::FeeRule::standard())
+            .unwrap();
+
+        let pczt = Creator::build_from_parts(pczt_parts).unwrap();
+        let pczt = IoFinalizer::new(pczt)
+            .finalize_io(UnwrapErr(SysRng))
+            .unwrap();
+        let pczt = Prover::new(pczt)
+            .create_ironwood_proof(UnwrapErr(SysRng), crate::craft::ironwood_proving_key())
+            .unwrap()
+            .finish();
+        let mut signer = Signer::new(pczt).unwrap();
+        signer.sign_transparent(0, &t_sk).unwrap();
+        let pczt = SpendFinalizer::new(signer.finish())
+            .finalize_spends()
+            .unwrap();
+        let tx = TransactionExtractor::new(pczt)
+            .with_orchard(crate::finalize::verifying_key_for(u32::from(BranchId::Nu8)))
+            .extract(UnwrapErr(SysRng))
+            .unwrap();
+
+        let mut bytes = Vec::new();
+        tx.write(&mut bytes).unwrap();
+        (bytes, height, fee)
+    }
+
+    /// A v7 transaction paying the wallet is read, decrypted and priced like any
+    /// other: from NU8 a sender may use v7, and sync must not skip it.
+    #[test]
+    fn v7_transaction_paying_the_wallet_decrypts_with_its_committed_fee() {
+        let out_value = 30_000u64;
+        let (bytes, height, fee) = alice_v7_transaction(out_value);
+        // fOverwintered | version 7, little-endian.
+        assert_eq!(bytes[..4], [0x07, 0x00, 0x00, 0x80]);
+
+        let ufvk = UnifiedFullViewingKey::decode(&Network::TestNetwork, ALICE_UFVK).unwrap();
+        let decrypted = full_decrypt_tx_with_ufvk(
+            &hex::encode(&bytes),
+            &ufvk,
+            height.into(),
+            Network::TestNetwork,
+        )
+        .expect("a v7 transaction must parse and decrypt");
+
+        let mut amounts: Vec<u64> = decrypted
+            .ironwood_outputs
+            .iter()
+            .map(|o| o.amount)
+            .collect();
+        amounts.sort_unstable();
+        assert_eq!(amounts, vec![out_value, 1_000_000 - out_value - fee]);
+        assert!(decrypted.sapling_outputs.is_empty());
+        assert!(decrypted.orchard_outputs.is_empty());
+        // A v7 transaction commits to its fee, so it is exact even with a
+        // transparent input whose value sync never sees.
+        assert_eq!(decrypted.fee_zatoshis, fee as i64);
+        assert!(decrypted.has_transparent_inputs);
+        assert_eq!(decrypted.transparent_out_zatoshis, 0);
     }
 }

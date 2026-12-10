@@ -168,7 +168,8 @@ fn next_upgrade(nu: NetworkUpgrade) -> Option<NetworkUpgrade> {
         NetworkUpgrade::Nu6_1 => Some(NetworkUpgrade::Nu6_2),
         NetworkUpgrade::Nu6_2 => Some(NetworkUpgrade::Nu6_3),
         NetworkUpgrade::Nu6_3 => Some(NetworkUpgrade::Nu7),
-        NetworkUpgrade::Nu7 => None,
+        NetworkUpgrade::Nu7 => Some(NetworkUpgrade::Nu8),
+        NetworkUpgrade::Nu8 => None,
     }
 }
 
@@ -266,7 +267,9 @@ fn cap_expiry_below_next_activation(
 fn stamped_coin_type(network: &AnyZcashNetwork) -> u32 {
     match network {
         AnyZcashNetwork::Local(_) => zcash_protocol::consensus::Network::MainNetwork.coin_type(),
-        AnyZcashNetwork::Named(named) => named.coin_type(),
+        AnyZcashNetwork::Named(named) | AnyZcashNetwork::NamedWithNu8 { network: named, .. } => {
+            named.coin_type()
+        }
     }
 }
 
@@ -1381,7 +1384,8 @@ fn add_transparent_input(
     builder: &mut Builder<AnyZcashNetwork, ()>,
     tin: &TransparentInput,
 ) -> Result<(), Error> {
-    use zcash_transparent::{address::Script, bundle::TxOut};
+    use zcash_primitives::transaction::components::transparent::read_script;
+    use zcash_transparent::bundle::TxOut;
 
     let pubkey = secp256k1::PublicKey::from_slice(&tin.pubkey)
         .map_err(|e| Error::Craft(format!("invalid transparent pubkey: {e}")))?;
@@ -1408,7 +1412,7 @@ fn add_transparent_input(
     prefixed.push(script_len as u8);
     prefixed.extend_from_slice(&tin.script_pubkey);
 
-    let script_pubkey = Script::read(prefixed.as_slice())
+    let script_pubkey = read_script(prefixed.as_slice())
         .map_err(|e| Error::Craft(format!("invalid scriptPubKey: {e}")))?;
 
     let coin = TxOut::new(value, script_pubkey);
@@ -1851,6 +1855,13 @@ pub fn build_ironwood_transaction(inputs: IronwoodBuildInputs) -> Result<BuildOu
 
     // ── 1. Builder + Ironwood spends + transparent inputs + non-change outputs ──
     let mut builder = Builder::new(network, target, build_config);
+
+    // The device signs Ironwood sends as V6 transactions, and V6 stays valid from NU6.3
+    // through NU8, where V7 also becomes valid. Pin V6 rather than inherit the branch's
+    // suggested version, so a dependency that suggests V7 cannot change what is signed.
+    builder
+        .propose_version::<Zip317FeeError>(TxVersion::V6)
+        .map_err(|e| Error::Craft(format!("propose_version(V6): {e:?}")))?;
 
     let mut total_in: u64 = 0;
     if !spends.is_empty() {
@@ -2902,27 +2913,29 @@ mod tests {
     /// host, CompactSize-prefixed before `Script::read`).
     #[test]
     fn p2pkh_script_pubkey_compactsize_roundtrip() {
-        use zcash_transparent::address::Script;
+        use zcash_primitives::transaction::components::transparent::{
+            read_script, script_serialized_size, write_script,
+        };
         let hash = [0xabu8; 20];
         let raw = make_p2pkh_script(hash);
         assert_eq!(raw.len(), 25, "standard P2PKH script is exactly 25 bytes");
 
-        // Mirror production: prepend the 1-byte CompactSize varint before Script::read.
+        // Mirror production: prepend the 1-byte CompactSize varint before read_script.
         let mut prefixed = Vec::with_capacity(1 + raw.len());
         prefixed.push(raw.len() as u8);
         prefixed.extend_from_slice(&raw);
 
-        let script = Script::read(prefixed.as_slice())
-            .expect("Script::read must accept a CompactSize-prefixed P2PKH script");
+        let script = read_script(prefixed.as_slice())
+            .expect("read_script must accept a CompactSize-prefixed P2PKH script");
 
         // Writing it back reproduces the CompactSize-prefixed encoding exactly.
         let mut written = Vec::new();
-        script.write(&mut written).unwrap();
+        write_script(&mut written, &script).unwrap();
         assert_eq!(
             written, prefixed,
             "Script must round-trip to its prefixed form"
         );
-        assert_eq!(script.serialized_size(), prefixed.len());
+        assert_eq!(script_serialized_size(&script), prefixed.len());
 
         let value = Zatoshis::from_u64(10_000).unwrap();
         let txout = zcash_transparent::bundle::TxOut::new(value, script);
@@ -2930,12 +2943,12 @@ mod tests {
     }
 
     /// Verify txid byte order: OutPoint::new takes internal (little-endian)
-    /// byte order and returns the same bytes via txid().as_ref().
+    /// byte order and returns the same bytes via hash().
     #[test]
     fn txid_internal_byte_order_roundtrip() {
         let txid_le: [u8; 32] = core::array::from_fn(|i| (i + 1) as u8);
         let outpoint = zcash_transparent::bundle::OutPoint::new(txid_le, 3);
-        let retrieved: &[u8; 32] = outpoint.txid().as_ref();
+        let retrieved: &[u8; 32] = outpoint.hash();
         assert_eq!(
             *retrieved, txid_le,
             "OutPoint stores txid in the byte order supplied to ::new (internal/LE)"
@@ -3238,14 +3251,16 @@ mod tests {
             pczt.clone()
                 .into_effects()
                 .expect("effects")
-                .digest(TxIdDigester)
+                .digest(TxIdDigester, &())
+                .expect("txid digest")
         );
         let n_inputs = pczt.transparent().inputs().len();
         let signer = Signer::new(pczt).expect("signer");
         let transparent = (0..n_inputs)
             .map(|i| signer.transparent_sighash(i).expect("transparent sighash"))
             .collect();
-        (txid, signer.shielded_sighash(), transparent)
+        let shielded = signer.shielded_sighash().expect("shielded sighash");
+        (txid, shielded, transparent)
     }
 
     /// Stamps `user_addresses` on `bare` and checks that the PCZT changed while its
@@ -5920,7 +5935,7 @@ mod tests {
     }
 
     #[test]
-    fn next_upgrade_walks_the_sequence_and_ends_at_nu7() {
+    fn next_upgrade_walks_the_sequence_and_ends_at_nu8() {
         let mut seen = vec![NetworkUpgrade::Overwinter];
         while let Some(next) = next_upgrade(*seen.last().unwrap()) {
             seen.push(next);
@@ -5939,6 +5954,7 @@ mod tests {
                 NetworkUpgrade::Nu6_2,
                 NetworkUpgrade::Nu6_3,
                 NetworkUpgrade::Nu7,
+                NetworkUpgrade::Nu8,
             ]
         );
     }
@@ -6046,8 +6062,138 @@ mod tests {
     #[test]
     fn next_activation_height_is_none_past_the_last_known_upgrade() {
         let network = AnyZcashNetwork::Named(Network::TestNetwork);
-        let past = testnet_nu7_activation_height() + 1;
+        let past = BlockHeight::from_u32(TESTNET_NU8_ACTIVATION_HEIGHT + 1);
         assert_eq!(next_activation_height(&network, past), None);
+    }
+
+    // ── NU8 ──────────────────────────────────────────────────────────────────
+
+    /// The testnet NU8 activation height the pinned `zcash_protocol` defines, stated
+    /// literally so that a pin carrying another height (or none) fails here.
+    const TESTNET_NU8_ACTIVATION_HEIGHT: u32 = 4_726_000;
+
+    /// The NU8 consensus branch id ZIP 280 assigns.
+    const NU8_BRANCH_ID: u32 = 0x42e1_3092;
+
+    /// A mainnet NU8 height the caller supplies, as a wallet does before the pinned
+    /// `zcash_protocol` knows one.
+    const SUPPLIED_MAINNET_NU8_HEIGHT: u32 = MAINNET_NU7_ACTIVATION_HEIGHT + 100_000;
+
+    fn mainnet_with_supplied_nu8() -> AnyZcashNetwork {
+        AnyZcashNetwork::Named(Network::MainNetwork)
+            .with_nu8_activation_height(SUPPLIED_MAINNET_NU8_HEIGHT)
+            .unwrap()
+    }
+
+    fn tx_version_of(pczt_bytes: &[u8]) -> u32 {
+        crate::parse::parse_pczt(pczt_bytes)
+            .expect("parse")
+            .global
+            .tx_version
+    }
+
+    #[test]
+    fn nu8_branch_id_is_the_zip_280_value_on_the_pinned_testnet_height() {
+        assert_eq!(u32::from(BranchId::Nu8), NU8_BRANCH_ID);
+        let at = |h: u32| BranchId::for_height(&Network::TestNetwork, BlockHeight::from_u32(h));
+        assert_eq!(at(TESTNET_NU8_ACTIVATION_HEIGHT - 1), BranchId::Nu7);
+        assert_eq!(at(TESTNET_NU8_ACTIVATION_HEIGHT), BranchId::Nu8);
+    }
+
+    #[test]
+    fn mainnet_has_no_nu8_height_until_the_caller_supplies_one() {
+        assert_eq!(
+            Network::MainNetwork.activation_height(NetworkUpgrade::Nu8),
+            None
+        );
+        let past_nu7 = BlockHeight::from_u32(MAINNET_NU7_ACTIVATION_HEIGHT + 1);
+        assert_eq!(
+            next_activation_height(&AnyZcashNetwork::Named(Network::MainNetwork), past_nu7),
+            None
+        );
+        assert_eq!(
+            next_activation_height(&mainnet_with_supplied_nu8(), past_nu7),
+            Some(BlockHeight::from_u32(SUPPLIED_MAINNET_NU8_HEIGHT))
+        );
+    }
+
+    #[test]
+    fn next_activation_height_after_nu7_is_nu8_on_testnet() {
+        let network = AnyZcashNetwork::Named(Network::TestNetwork);
+        assert_eq!(
+            next_activation_height(&network, testnet_nu7_activation_height() + 1),
+            Some(BlockHeight::from_u32(TESTNET_NU8_ACTIVATION_HEIGHT))
+        );
+    }
+
+    #[test]
+    fn orchard_path_builds_a_mainnet_target_under_the_branch_id_of_its_side_of_a_supplied_nu8() {
+        let before = build_transaction(transparent_only_inputs(
+            mainnet_with_supplied_nu8(),
+            SUPPLIED_MAINNET_NU8_HEIGHT - 20,
+        ))
+        .unwrap();
+        assert_eq!(branch_id_of(&before.pczt_bytes), u32::from(BranchId::Nu7));
+        // The supplied NU8 height is ahead, so the expiry is capped one block below it.
+        assert_eq!(
+            expiry_of(&before.pczt_bytes),
+            SUPPLIED_MAINNET_NU8_HEIGHT - 1
+        );
+
+        let past = build_transaction(transparent_only_inputs(
+            mainnet_with_supplied_nu8(),
+            SUPPLIED_MAINNET_NU8_HEIGHT,
+        ))
+        .unwrap();
+        assert_eq!(branch_id_of(&past.pczt_bytes), NU8_BRANCH_ID);
+        assert_eq!(tx_version_of(&past.pczt_bytes), 5);
+        assert_eq!(
+            expiry_of(&past.pczt_bytes),
+            SUPPLIED_MAINNET_NU8_HEIGHT + 120
+        );
+    }
+
+    #[test]
+    fn ironwood_path_builds_v6_under_a_supplied_mainnet_nu8() {
+        let mut inputs = make_single_ironwood_spend_inputs(
+            Network::MainNetwork,
+            IronwoodDestination::Ironwood(make_fvk().address_at(0u32, Scope::External)),
+            10_000,
+        );
+        inputs.network = mainnet_with_supplied_nu8();
+        inputs.target_height = SUPPLIED_MAINNET_NU8_HEIGHT;
+        let out = build_ironwood_transaction(inputs).unwrap();
+        assert_eq!(branch_id_of(&out.pczt_bytes), NU8_BRANCH_ID);
+        assert_eq!(tx_version_of(&out.pczt_bytes), 6);
+        assert_eq!(
+            expiry_of(&out.pczt_bytes),
+            SUPPLIED_MAINNET_NU8_HEIGHT + 120
+        );
+    }
+
+    #[test]
+    fn ironwood_path_builds_v6_past_the_testnet_nu8_height() {
+        let mut inputs = make_single_ironwood_spend_inputs(
+            Network::TestNetwork,
+            IronwoodDestination::Ironwood(make_fvk().address_at(0u32, Scope::External)),
+            10_000,
+        );
+        inputs.target_height = TESTNET_NU8_ACTIVATION_HEIGHT;
+        let out = build_ironwood_transaction(inputs).unwrap();
+        assert_eq!(branch_id_of(&out.pczt_bytes), NU8_BRANCH_ID);
+        assert_eq!(tx_version_of(&out.pczt_bytes), 6);
+    }
+
+    #[test]
+    fn cap_refuses_a_mainnet_target_too_close_to_a_supplied_nu8() {
+        let target = BlockHeight::from_u32(SUPPLIED_MAINNET_NU8_HEIGHT - 3);
+        let err =
+            cap_expiry_below_next_activation(&mainnet_with_supplied_nu8(), target, target + 40)
+                .unwrap_err();
+        assert!(
+            matches!(err, Error::ExpiryTooCloseToActivation { .. }),
+            "a send three blocks before the supplied NU8 cannot keep the minimum validity: {err:?}"
+        );
     }
 
     #[test]
