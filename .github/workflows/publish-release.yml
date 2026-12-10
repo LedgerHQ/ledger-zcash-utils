@@ -216,6 +216,10 @@ jobs:
       - name: Build CLI
         run: ./scripts/${{ matrix.script }}
 
+      - name: Check the Linux x64 CLI uses baseline x86-64 in C code
+        if: matrix.name == 'linux-x86_64'
+        run: ./scripts/check-linux-x64-isa.sh target
+
       - name: Upload CLI artifact
         uses: actions/upload-artifact@v4
         with:
