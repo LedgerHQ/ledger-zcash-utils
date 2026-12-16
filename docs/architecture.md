@@ -47,7 +47,7 @@ Thin napi-rs `cdylib` wrapper. Exports to JavaScript:
 
 ### `zcash-ffi-mobile` — iOS/Android binding
 
-A `staticlib` (iOS), `cdylib` (Android) and `lib` (so `cargo test` can link). It exposes the read path of `zcash-ffi-node` — `getChainTip`, `findBlockHeight`, `startSync`, `orchardAddressFromUfvk` and `transactionDetails` — as `extern "C"` functions (and, on Android, as JNI methods registered from `JNI_OnLoad`), with structured arguments and results as JSON in the shapes of `index.d.ts`. `parsePczt`, `finalizeTransaction` and `broadcastTransaction` are bound as well; the two PCZT builders are not bound yet. See [`ffi-mobile.md`](ffi-mobile.md).
+A `staticlib` (iOS), `cdylib` (Android) and `lib` (so `cargo test` can link). It exposes the read path of `zcash-ffi-node` — `getChainTip`, `findBlockHeight`, `startSync`, `orchardAddressFromUfvk` and `transactionDetails` — as `extern "C"` functions (and, on Android, as JNI methods registered from `JNI_OnLoad`), with structured arguments and results as JSON in the shapes of `index.d.ts`. The write path is bound as well: `buildTransaction`, `buildIronwoodTransaction`, `parsePczt`, `finalizeTransaction` and `broadcastTransaction`; only the test helpers are left out. See [`ffi-mobile.md`](ffi-mobile.md).
 
 ### `zcash-cli` — CLI binary
 
@@ -73,7 +73,7 @@ Example: adding an "craft Orchard transaction" function.
 4. Add a CLI subcommand in `zcash-cli/src/main.rs` — unless the feature is device-coupled (see exception below), in which case justify the omission here.
 5. Write tests in `zcash-crypto` (inline or in `tests/`).
 6. Update `docs/` as needed.
-7. Classify the new NAPI export in `zcash-ffi-mobile/tests/parity.rs` as read path, write path (bound or pending) or test only. A read-path export must get its mobile counterpart (C function, header prototype, JNI method in `ffi/jni.rs`, `READ_PATH_EXPORTS` entry) in the same change; a write-path export moves out of the pending list when it gets its own (`WRITE_PATH_EXPORTS` entry). The parity test fails on an unclassified export, on a read-path export with no counterpart, on a JNI registration that differs from the tables, and on a JSON shape that drifts from `index.d.ts`.
+7. Classify the new NAPI export in `zcash-ffi-mobile/tests/parity.rs` as read path, write path or test only. A read-path export must get its mobile counterpart (C function, header prototype, JNI method in `ffi/jni.rs`, `READ_PATH_EXPORTS` entry) in the same change; a write-path export needs its own (`WRITE_PATH_EXPORTS` entry). The parity test fails on an unclassified export, on a read-path export with no counterpart, on a JNI registration that differs from the tables, and on a JSON shape that drifts from `index.d.ts`.
 
 The CLI is a developer/debugging surface for self-contained operations (key derivation, chain queries, block scanning). It is not required for every feature. A feature may skip step 4 when a standalone CLI invocation cannot produce a useful result on its own — document the reason inline as below.
 
