@@ -204,3 +204,56 @@ pub fn ironwood() -> &'static Signed {
     static CELL: OnceLock<Signed> = OnceLock::new();
     CELL.get_or_init(v6)
 }
+
+/// The account of the standard test mnemonic, with the means to build transparent
+/// inputs it really controls (so they pass the builder's key checks).
+pub struct Account {
+    pub ufvk: String,
+    pub account_pubkey_hex: String,
+    apk: zcash_keys::keys::transparent::AccountPubKey,
+}
+
+pub fn account() -> Account {
+    use zcash_crypto::keys::{derive_keys, ZcashNetwork};
+    let keys = derive_keys(
+        "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+        0,
+        ZcashNetwork::Mainnet,
+        None,
+    )
+    .unwrap();
+    let decoded =
+        zcash_keys::keys::UnifiedFullViewingKey::decode(&Network::MainNetwork, &keys.ufvk).unwrap();
+    let apk = decoded.p2pkh().expect("a P2PKH item").clone();
+    Account {
+        ufvk: keys.ufvk,
+        account_pubkey_hex: hex::encode(apk.serialize()),
+        apk,
+    }
+}
+
+impl Account {
+    /// A `TransparentInputJs` for the first external address of the account.
+    pub fn transparent_input(&self, value_zat: u64) -> serde_json::Value {
+        use zcash_keys::keys::transparent::{
+            IncomingViewingKey, NonHardenedChildIndex, TransparentKeyScope,
+        };
+        let index = NonHardenedChildIndex::from_index(0).unwrap();
+        let pubkey = self
+            .apk
+            .derive_address_pubkey(TransparentKeyScope::EXTERNAL, index)
+            .unwrap();
+        let address = self
+            .apk
+            .derive_external_ivk()
+            .unwrap()
+            .derive_address(index)
+            .unwrap();
+        let script = zcash_transparent::address::Script::from(address.script());
+        serde_json::json!({
+            "txid": "01".repeat(32), "vout": 0, "scriptPubKey": hex::encode(&script.0 .0),
+            "valueZat": value_zat.to_string(), "pubkey": hex::encode(pubkey.serialize()),
+            "derivationScope": 0, "addressIndex": 0,
+        })
+    }
+}

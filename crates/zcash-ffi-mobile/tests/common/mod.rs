@@ -1,6 +1,7 @@
 //! A plaintext h2 mock of the `CompactTxStreamer` service, enough for the read
-//! path and for broadcast: `GetLatestBlock`, `GetBlock`, `GetBlockRange`,
-//! `GetTransaction` and `SendTransaction`.
+//! path, for the builders and for broadcast: `GetLatestBlock`, `GetBlock`,
+//! `GetBlockRange`, `GetTransaction`, `GetTreeState`, `GetSubtreeRoots` and
+//! `SendTransaction`.
 //!
 //! The service is hand-routed by RPC path, as the mock in `zcash-sync` is, because
 //! `zcash_client_backend` generates only the client. An RPC the engine starts
@@ -27,7 +28,8 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tonic::codegen::http;
 use zcash_client_backend::proto::compact_formats::CompactBlock;
 use zcash_client_backend::proto::service::{
-    BlockId, BlockRange, ChainSpec, RawTransaction, SendResponse, TxFilter,
+    BlockId, BlockRange, ChainSpec, GetSubtreeRootsArg, RawTransaction, SendResponse, SubtreeRoot,
+    TreeState, TxFilter,
 };
 
 const SERVICE: &str = "/cash.z.wallet.sdk.rpc.CompactTxStreamer/";
@@ -50,6 +52,12 @@ pub struct MockConfig {
     pub transactions: HashMap<String, Vec<u8>>,
     /// Blocks served in place of the empty block of that height.
     pub blocks: HashMap<u64, CompactBlock>,
+    /// Hex frontier `GetTreeState` serves as the Orchard tree, whatever the height.
+    pub orchard_tree: String,
+    /// As `orchard_tree`, for the Ironwood tree.
+    pub ironwood_tree: String,
+    /// Completed shards `GetSubtreeRoots` serves, for either pool.
+    pub subtree_roots: Vec<SubtreeRoot>,
     /// `errorCode` of the `SendTransaction` answer; non-zero is a refusal.
     pub send_error_code: i32,
     /// `errorMessage` of the `SendTransaction` answer.
@@ -67,6 +75,9 @@ impl Default for MockConfig {
             range_error_after: None,
             transactions: HashMap::new(),
             blocks: HashMap::new(),
+            orchard_tree: String::new(),
+            ironwood_tree: String::new(),
+            subtree_roots: Vec::new(),
             send_error_code: 0,
             send_error_message: String::new(),
             sent: Arc::new(Mutex::new(Vec::new())),
@@ -278,6 +289,34 @@ impl tonic::server::ServerStreamingService<BlockRange> for BlockRangeSvc {
     }
 }
 
+struct SubtreeRootsSvc(Arc<MockConfig>);
+
+impl tonic::server::ServerStreamingService<GetSubtreeRootsArg> for SubtreeRootsSvc {
+    type Response = SubtreeRoot;
+    type ResponseStream = Pin<Box<dyn Stream<Item = Result<SubtreeRoot, tonic::Status>> + Send>>;
+    type Future = std::future::Ready<Result<tonic::Response<Self::ResponseStream>, tonic::Status>>;
+
+    fn call(&mut self, request: tonic::Request<GetSubtreeRootsArg>) -> Self::Future {
+        let arg = request.into_inner();
+        let roots: Vec<_> = self
+            .0
+            .subtree_roots
+            .iter()
+            .skip(arg.start_index as usize)
+            .take(if arg.max_entries == 0 {
+                usize::MAX
+            } else {
+                arg.max_entries as usize
+            })
+            .cloned()
+            .map(Ok)
+            .collect();
+        std::future::ready(Ok(tonic::Response::new(
+            Box::pin(futures::stream::iter(roots)) as Self::ResponseStream,
+        )))
+    }
+}
+
 /// A block with no transactions and no chain metadata.
 pub fn block(height: u64) -> CompactBlock {
     let mut hash = vec![0u8; 32];
@@ -350,6 +389,28 @@ impl tonic::codegen::Service<http::Request<tonic::body::Body>> for MockStreamer 
                     }));
                     let codec = tonic_prost::ProstCodec::<RawTransaction, TxFilter>::default();
                     Ok(tonic::server::Grpc::new(codec).unary(svc, req).await)
+                }
+                "GetTreeState" => {
+                    let svc = Unary(Arc::new(move |id: BlockId| {
+                        Ok(TreeState {
+                            network: "main".into(),
+                            height: id.height,
+                            hash: String::new(),
+                            time: block_time(id.height),
+                            sapling_tree: String::new(),
+                            orchard_tree: config.orchard_tree.clone(),
+                            ironwood_tree: config.ironwood_tree.clone(),
+                        })
+                    }));
+                    let codec = tonic_prost::ProstCodec::<TreeState, BlockId>::default();
+                    Ok(tonic::server::Grpc::new(codec).unary(svc, req).await)
+                }
+                "GetSubtreeRoots" => {
+                    let codec =
+                        tonic_prost::ProstCodec::<SubtreeRoot, GetSubtreeRootsArg>::default();
+                    Ok(tonic::server::Grpc::new(codec)
+                        .server_streaming(SubtreeRootsSvc(config), req)
+                        .await)
                 }
                 "SendTransaction" => {
                     let svc = Unary(Arc::new(move |tx: RawTransaction| {

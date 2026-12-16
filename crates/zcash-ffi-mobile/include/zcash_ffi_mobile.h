@@ -60,6 +60,20 @@ int zcash_find_block_height(const char *grpc_url, uint32_t timestamp, char **out
 int zcash_transaction_details(const char *grpc_url, const char *requests_json,
                               const char *network, const char *ufvk, char **out);
 
+/* Build and prove a V5 (Orchard) PCZT. BLOCKING: network (chain tip, witnesses)
+ * then Halo 2 proving on the calling thread, seconds per call; the first call of a
+ * process also builds the proving key. A running build cannot be aborted.
+ *
+ * params_json: a BuildTransactionParams object.
+ * *out:        a BuildTransactionResult object; pcztHex is the unsigned PCZT.
+ * A refusal (fee below the ZIP-317 minimum, expiry too close to an upgrade, an
+ * anchor above the tip, ...) is ZCASH_ERR_ENGINE with the engine's own message. */
+int zcash_build_transaction(const char *params_json, char **out);
+
+/* As zcash_build_transaction, for a V6 (Ironwood) PCZT:
+ * BuildIronwoodTransactionParams in, BuildIronwoodTransactionResult out. */
+int zcash_build_ironwood_transaction(const char *params_json, char **out);
+
 /* Decode a PCZT (hex) into the structured transaction a device signer takes.
  * Non-blocking. *out is a PcztTransaction JSON object; byte fields are arrays of
  * numbers 0..255. Error messages name the parameter, never its value. */

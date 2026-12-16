@@ -1,5 +1,5 @@
-//! iOS and Android binding of the Zcash read path, and of PCZT parse, finalize and
-//! broadcast.
+//! iOS and Android binding of the Zcash read path, and of the write path: PCZT
+//! build, parse, finalize and broadcast.
 //!
 //! Sibling to `zcash-ffi-node`: same engine (`zcash-crypto`, `zcash-sync`),
 //! different doorway. Where the Node crate exposes `#[napi]` functions to a JS
@@ -11,8 +11,8 @@
 //! same shared functions in `core::read` as the C ABI does, so the two cannot
 //! drift.
 //!
-//! The PCZT builders (`buildTransaction`, `buildIronwoodTransaction`) are not
-//! bound here yet; no key material is bound at all (see `docs/ffi-mobile.md`).
+//! No key material is bound: a wallet takes its keys from the device (see
+//! `docs/ffi-mobile.md`).
 //!
 //! # Calling convention
 //!
@@ -68,10 +68,10 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 pub use crate::core::read::ZcashSyncHandle;
 pub use ffi::c::{
-    zcash_broadcast_transaction, zcash_finalize_transaction, zcash_find_block_height,
-    zcash_get_chain_tip, zcash_orchard_address_from_ufvk, zcash_parse_pczt, zcash_string_free,
-    zcash_sync_cancel, zcash_sync_finish, zcash_sync_free, zcash_sync_start,
-    zcash_transaction_details,
+    zcash_broadcast_transaction, zcash_build_ironwood_transaction, zcash_build_transaction,
+    zcash_finalize_transaction, zcash_find_block_height, zcash_get_chain_tip,
+    zcash_orchard_address_from_ufvk, zcash_parse_pczt, zcash_string_free, zcash_sync_cancel,
+    zcash_sync_finish, zcash_sync_free, zcash_sync_start, zcash_transaction_details,
 };
 
 /// Call succeeded; `*out` holds the result.
@@ -153,9 +153,20 @@ pub const READ_PATH_EXPORTS: &[MobileExport] = &[
     },
 ];
 
-/// The write-path exports of the Node binding that this crate mirrors. The two
-/// builders are not in it yet; `tests/parity.rs` lists them as pending.
+/// The write-path exports of the Node binding that this crate mirrors.
 pub const WRITE_PATH_EXPORTS: &[MobileExport] = &[
+    MobileExport {
+        napi_name: "buildTransaction",
+        c_symbol: "zcash_build_transaction",
+        jni_method: "nativeBuildTransaction",
+        jni_signature: "(String, int[]) -> String",
+    },
+    MobileExport {
+        napi_name: "buildIronwoodTransaction",
+        c_symbol: "zcash_build_ironwood_transaction",
+        jni_method: "nativeBuildIronwoodTransaction",
+        jni_signature: "(String, int[]) -> String",
+    },
     MobileExport {
         napi_name: "parsePczt",
         c_symbol: "zcash_parse_pczt",

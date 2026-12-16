@@ -185,6 +185,45 @@ pub extern "C" fn zcash_sync_free(handle: ZcashSyncHandle) {
     let _ = catch_unwind(AssertUnwindSafe(|| read::sync_free(handle)));
 }
 
+/// Build and prove a V5 (Orchard) PCZT. BLOCKING: network for the tip and the
+/// witnesses, then Halo 2 proving on the calling thread (seconds; the first call
+/// of a process also builds the proving key). `params_json` is a
+/// `BuildTransactionParams` object; `*out` is a `BuildTransactionResult` object.
+///
+/// # Safety
+/// `params_json` must be a NUL-terminated C string and `out` a writable pointer.
+/// Ownership of `*out` as in [`zcash_get_chain_tip`].
+#[no_mangle]
+pub unsafe extern "C" fn zcash_build_transaction(
+    params_json: *const c_char,
+    out: *mut *mut c_char,
+) -> i32 {
+    if params_json.is_null() || out.is_null() {
+        return ZCASH_ERR_NULL_ARG;
+    }
+    ffi_call(out, || {
+        write::build_transaction(read_c_str(params_json, "params_json")?)
+    })
+}
+
+/// As [`zcash_build_transaction`] for a V6 (Ironwood) PCZT:
+/// `BuildIronwoodTransactionParams` in, `BuildIronwoodTransactionResult` out.
+///
+/// # Safety
+/// As [`zcash_build_transaction`].
+#[no_mangle]
+pub unsafe extern "C" fn zcash_build_ironwood_transaction(
+    params_json: *const c_char,
+    out: *mut *mut c_char,
+) -> i32 {
+    if params_json.is_null() || out.is_null() {
+        return ZCASH_ERR_NULL_ARG;
+    }
+    ffi_call(out, || {
+        write::build_ironwood_transaction(read_c_str(params_json, "params_json")?)
+    })
+}
+
 /// Decode a PCZT (hex) into the structured transaction a device signer takes.
 /// Non-blocking. `*out` is a `PcztTransaction` JSON object (byte fields are
 /// arrays of numbers).
@@ -489,6 +528,14 @@ mod tests {
             (status, take(out))
         };
         assert_panic_is_caught_then_recovers(|| run(zcash_parse_pczt), ZCASH_ERR_INVALID_ARG);
+        assert_panic_is_caught_then_recovers(
+            || run(zcash_build_transaction),
+            ZCASH_ERR_INVALID_ARG,
+        );
+        assert_panic_is_caught_then_recovers(
+            || run(zcash_build_ironwood_transaction),
+            ZCASH_ERR_INVALID_ARG,
+        );
         assert_panic_is_caught_then_recovers(
             || run(zcash_finalize_transaction),
             ZCASH_ERR_INVALID_ARG,

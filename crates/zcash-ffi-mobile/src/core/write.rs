@@ -1,4 +1,5 @@
-//! The write path: parse a PCZT, finalize it with device signatures, broadcast.
+//! The write path: build and prove a PCZT, parse it, finalize it with device
+//! signatures, broadcast.
 //!
 //! Same shape as [`super::read`]: Rust types in, `Result<String, Failure>` out,
 //! no C pointer. Engine errors are passed through verbatim; a message written
@@ -6,7 +7,10 @@
 //! transaction in hex must not reach a log through an error.
 
 use crate::core::read::{engine_failure, invalid_json, to_json};
-use crate::dto::{FinalizeTransactionParams, FinalizeTransactionResult, PcztTransaction};
+use crate::dto::{
+    BuildIronwoodTransactionParams, BuildIronwoodTransactionResult, BuildTransactionParams,
+    BuildTransactionResult, FinalizeTransactionParams, FinalizeTransactionResult, PcztTransaction,
+};
 use crate::runtime::{block_on, runtime};
 use crate::{Failure, ZCASH_ERR_ENGINE, ZCASH_ERR_INVALID_ARG, ZCASH_ERR_PANIC};
 
@@ -36,6 +40,29 @@ fn spend_auth_signatures(name: &str, list: &[String]) -> Result<Vec<[u8; 64]>, F
             })
         })
         .collect()
+}
+
+/// Build and prove a V5 PCZT. Proving runs on the caller's thread, for seconds.
+pub(crate) fn build_transaction(params_json: &str) -> Result<String, Failure> {
+    let params: BuildTransactionParams =
+        serde_json::from_str(params_json).map_err(|e| invalid_json("params_json", &e))?;
+    let request = params
+        .into_engine()
+        .map_err(|message| (ZCASH_ERR_INVALID_ARG, message))?;
+    let out = block_on(zcash_sync::craft::craft_transaction(request))?.map_err(engine_failure)?;
+    to_json(&BuildTransactionResult::from(out))
+}
+
+/// Build and prove a V6 PCZT. Proving runs on the caller's thread, for seconds.
+pub(crate) fn build_ironwood_transaction(params_json: &str) -> Result<String, Failure> {
+    let params: BuildIronwoodTransactionParams =
+        serde_json::from_str(params_json).map_err(|e| invalid_json("params_json", &e))?;
+    let request = params
+        .into_engine()
+        .map_err(|message| (ZCASH_ERR_INVALID_ARG, message))?;
+    let out = block_on(zcash_sync::craft::craft_ironwood_transaction(request))?
+        .map_err(engine_failure)?;
+    to_json(&BuildIronwoodTransactionResult::from(out))
 }
 
 pub(crate) fn parse_pczt(pczt_hex: &str) -> Result<String, Failure> {

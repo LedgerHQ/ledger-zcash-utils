@@ -528,6 +528,292 @@ impl From<parse::ParsedPczt> for PcztTransaction {
     }
 }
 
+// ─── write path: the builders ─────────────────────────────────────────────────
+
+fn parse_u64(s: &str, field: &str) -> Result<u64, String> {
+    s.parse::<u64>()
+        .map_err(|e| format!("invalid {field}: {e}"))
+}
+
+/// Mirrors `RegtestActivationHeightsJs`.
+#[derive(Debug, Deserialize)]
+pub struct RegtestActivationHeightsJs {
+    pub overwinter: Option<u32>,
+    pub sapling: Option<u32>,
+    pub blossom: Option<u32>,
+    pub heartwood: Option<u32>,
+    pub canopy: Option<u32>,
+    pub nu5: Option<u32>,
+    pub nu6: Option<u32>,
+    #[serde(rename = "nu6_1")]
+    pub nu6_1: Option<u32>,
+    #[serde(rename = "nu6_2")]
+    pub nu6_2: Option<u32>,
+    #[serde(rename = "nu6_3")]
+    pub nu6_3: Option<u32>,
+    pub nu7: Option<u32>,
+    pub nu8: Option<u32>,
+}
+
+impl From<RegtestActivationHeightsJs> for zcash_crypto::network::RegtestActivationHeights {
+    fn from(h: RegtestActivationHeightsJs) -> Self {
+        Self {
+            overwinter: h.overwinter,
+            sapling: h.sapling,
+            blossom: h.blossom,
+            heartwood: h.heartwood,
+            canopy: h.canopy,
+            nu5: h.nu5,
+            nu6: h.nu6,
+            nu6_1: h.nu6_1,
+            nu6_2: h.nu6_2,
+            nu6_3: h.nu6_3,
+            nu7: h.nu7,
+            nu8: h.nu8,
+        }
+    }
+}
+
+/// Mirrors `OrchardSpendInputJs` and `IronwoodSpendInputJs` (the same shape).
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpendInputJs {
+    pub recipient: String,
+    pub value_zat: String,
+    pub rho: String,
+    pub rseed: String,
+    pub cmx: String,
+    pub position: String,
+}
+
+/// Mirrors `TransparentInputJs`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransparentInputJs {
+    pub txid: String,
+    pub vout: u32,
+    #[serde(rename = "scriptPubKey")]
+    pub script_pubkey: String,
+    pub value_zat: String,
+    pub pubkey: String,
+    pub derivation_scope: u32,
+    pub address_index: u32,
+}
+
+impl TransparentInputJs {
+    fn into_engine(self) -> Result<zcash_sync::craft::TransparentInputDto, String> {
+        Ok(zcash_sync::craft::TransparentInputDto {
+            txid_hex: self.txid,
+            vout: self.vout,
+            script_pubkey_hex: self.script_pubkey,
+            value_zat: parse_u64(&self.value_zat, "value_zat")?,
+            pubkey_hex: self.pubkey,
+            derivation_scope: self.derivation_scope,
+            address_index: self.address_index,
+        })
+    }
+}
+
+/// Mirrors `OutputRequestJs` and `IronwoodOutputRequestJs` (the same shape).
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutputRequestJs {
+    pub address: String,
+    pub value_zat: String,
+    pub memo: Option<String>,
+    pub account: Option<u32>,
+}
+
+/// Mirrors `BuildTransactionParams`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BuildTransactionParams {
+    pub grpc_url: String,
+    pub ufvk: Option<String>,
+    pub transparent_account_pubkey: Option<String>,
+    pub network: Option<String>,
+    pub regtest_activation_heights: Option<RegtestActivationHeightsJs>,
+    pub nu8_activation_height: Option<u32>,
+    pub seed_fingerprint: String,
+    pub account_index: u32,
+    pub fee_zat: String,
+    pub spends: Vec<SpendInputJs>,
+    pub transparent_inputs: Vec<TransparentInputJs>,
+    pub outputs: Vec<OutputRequestJs>,
+    pub anchor_height: Option<u32>,
+}
+
+impl BuildTransactionParams {
+    /// The error text for a bad amount is the NAPI binding's.
+    pub fn into_engine(self) -> Result<zcash_sync::craft::CraftRequest, String> {
+        let spends = self
+            .spends
+            .into_iter()
+            .map(|s| {
+                Ok(zcash_sync::craft::SpendInputDto {
+                    recipient_hex: s.recipient,
+                    value_zat: parse_u64(&s.value_zat, "value_zat")?,
+                    rho_hex: s.rho,
+                    rseed_hex: s.rseed,
+                    cmx_hex: s.cmx,
+                    position: parse_u64(&s.position, "position")?,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let transparent_inputs = self
+            .transparent_inputs
+            .into_iter()
+            .map(TransparentInputJs::into_engine)
+            .collect::<Result<Vec<_>, String>>()?;
+        let outputs = self
+            .outputs
+            .into_iter()
+            .map(|o| {
+                Ok(zcash_sync::craft::OutputRequestDto {
+                    address: o.address,
+                    value_zat: parse_u64(&o.value_zat, "value_zat")?,
+                    memo: o.memo,
+                    account: o.account,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        Ok(zcash_sync::craft::CraftRequest {
+            grpc_url: self.grpc_url,
+            ufvk: self.ufvk,
+            transparent_account_pubkey_hex: self.transparent_account_pubkey,
+            network: self.network,
+            regtest_activation_heights: self.regtest_activation_heights.map(Into::into),
+            nu8_activation_height: self.nu8_activation_height,
+            seed_fingerprint_hex: self.seed_fingerprint,
+            account_index: self.account_index,
+            fee_zat: parse_u64(&self.fee_zat, "fee_zat")?,
+            anchor_height: self.anchor_height,
+            spends,
+            transparent_inputs,
+            outputs,
+        })
+    }
+}
+
+/// Mirrors `BuildTransactionResult`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BuildTransactionResult {
+    pub pczt_hex: String,
+    pub fee_zat: String,
+    pub anchor_height: u32,
+    pub n_actions_orchard: u32,
+    pub n_transparent_inputs: u32,
+    pub n_transparent_outputs: u32,
+}
+
+impl From<zcash_crypto::craft::BuildOutput> for BuildTransactionResult {
+    fn from(out: zcash_crypto::craft::BuildOutput) -> Self {
+        BuildTransactionResult {
+            pczt_hex: hex::encode(&out.pczt_bytes),
+            fee_zat: out.fee.to_string(),
+            anchor_height: out.anchor_height,
+            n_actions_orchard: out.n_actions_orchard,
+            n_transparent_inputs: out.n_transparent_inputs,
+            n_transparent_outputs: out.n_transparent_outputs,
+        }
+    }
+}
+
+/// Mirrors `BuildIronwoodTransactionParams`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BuildIronwoodTransactionParams {
+    pub grpc_url: String,
+    pub ufvk: String,
+    pub network: Option<String>,
+    pub regtest_activation_heights: Option<RegtestActivationHeightsJs>,
+    pub nu8_activation_height: Option<u32>,
+    pub seed_fingerprint: String,
+    pub account_index: u32,
+    pub fee_zat: String,
+    pub spends: Vec<SpendInputJs>,
+    pub transparent_inputs: Vec<TransparentInputJs>,
+    pub outputs: Vec<OutputRequestJs>,
+    pub anchor_height: Option<u32>,
+}
+
+impl BuildIronwoodTransactionParams {
+    /// The error text for a bad amount is the NAPI binding's.
+    pub fn into_engine(self) -> Result<zcash_sync::craft::IronwoodCraftRequest, String> {
+        let spends = self
+            .spends
+            .into_iter()
+            .map(|s| {
+                Ok(zcash_sync::craft::IronwoodSpendInputDto {
+                    recipient_hex: s.recipient,
+                    value_zat: parse_u64(&s.value_zat, "value_zat")?,
+                    rho_hex: s.rho,
+                    rseed_hex: s.rseed,
+                    cmx_hex: s.cmx,
+                    position: parse_u64(&s.position, "position")?,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let transparent_inputs = self
+            .transparent_inputs
+            .into_iter()
+            .map(TransparentInputJs::into_engine)
+            .collect::<Result<Vec<_>, String>>()?;
+        let outputs = self
+            .outputs
+            .into_iter()
+            .map(|o| {
+                Ok(zcash_sync::craft::IronwoodOutputRequestDto {
+                    address: o.address,
+                    value_zat: parse_u64(&o.value_zat, "value_zat")?,
+                    memo: o.memo,
+                    account: o.account,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        Ok(zcash_sync::craft::IronwoodCraftRequest {
+            grpc_url: self.grpc_url,
+            ufvk: self.ufvk,
+            network: self.network,
+            regtest_activation_heights: self.regtest_activation_heights.map(Into::into),
+            nu8_activation_height: self.nu8_activation_height,
+            seed_fingerprint_hex: self.seed_fingerprint,
+            account_index: self.account_index,
+            fee_zat: parse_u64(&self.fee_zat, "fee_zat")?,
+            anchor_height: self.anchor_height,
+            spends,
+            transparent_inputs,
+            outputs,
+        })
+    }
+}
+
+/// Mirrors `BuildIronwoodTransactionResult`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BuildIronwoodTransactionResult {
+    pub pczt_hex: String,
+    pub fee_zat: String,
+    pub anchor_height: u32,
+    pub n_actions_ironwood: u32,
+    pub n_transparent_inputs: u32,
+    pub n_transparent_outputs: u32,
+}
+
+impl From<zcash_crypto::craft::BuildOutput> for BuildIronwoodTransactionResult {
+    fn from(out: zcash_crypto::craft::BuildOutput) -> Self {
+        BuildIronwoodTransactionResult {
+            pczt_hex: hex::encode(&out.pczt_bytes),
+            fee_zat: out.fee.to_string(),
+            anchor_height: out.anchor_height,
+            n_actions_ironwood: out.n_actions_ironwood,
+            n_transparent_inputs: out.n_transparent_inputs,
+            n_transparent_outputs: out.n_transparent_outputs,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

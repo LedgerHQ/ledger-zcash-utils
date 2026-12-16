@@ -5,7 +5,7 @@
 //! through the invocation API, and `JNI_OnLoad` is called with that JVM: exactly
 //! what `System.loadLibrary` does on a device, with the library living in this
 //! test binary instead of a `.so`. A one-class Java stand-in for the app's Kotlin
-//! module (`tests/java`) then calls the eleven registered methods, which call the
+//! module (`tests/java`) then calls the thirteen registered methods, which call the
 //! real engine against the mock lightwalletd service of `tests/common`.
 //!
 //! A JVM can be created once per process, so every assertion is in one test. It
@@ -467,8 +467,40 @@ fn the_jni_wrappers_answer_from_a_real_jvm() {
         assert_eq!((status, message.as_deref()), (ZCASH_ERR_INVALID_UTF8, Some("grpc_url is not valid UTF-8")));
         assert!(!env.exception_check(), "an undecodable write argument left an exception");
 
+        // The builders: a proof-free public-to-public build answers like the C ABI.
+        let build_mock = MockServer::start(MockConfig {
+            tip: 2_800_010,
+            ..MockConfig::default()
+        });
+        let account = fixture::account();
+        let build_params = json!({
+            "grpcUrl": build_mock.url, "transparentAccountPubkey": account.account_pubkey_hex,
+            "network": "mainnet", "seedFingerprint": "42".repeat(32), "accountIndex": 0,
+            "feeZat": "10000", "spends": [],
+            "transparentInputs": [account.transparent_input(100_000)],
+            "outputs": [{"address": "t1Hsc1LR8yKnbbe3twRp88p6vFfC5t7DLbs", "valueZat": "10000"}],
+            "anchorHeight": 2_800_000,
+        })
+        .to_string();
+        let (status, value) = call(env, &module, jni_str!("nativeBuildTransaction"), &one, &[Some(&build_params)], &[]);
+        assert_eq!(status, ZCASH_OK, "{value:?}");
+        let built: Value = serde_json::from_str(&value.unwrap()).unwrap();
+        assert_eq!((built["nActionsOrchard"].clone(), built["nTransparentOutputs"].clone()), (json!(0), json!(2)));
+        assert!(built["pcztHex"].as_str().is_some_and(|h| h.len() > 100));
+        for method in [jni_str!("nativeBuildTransaction"), jni_str!("nativeBuildIronwoodTransaction")] {
+            let (status, message) = call(env, &module, method, &one, &[None], &[]);
+            assert_eq!((status, message.as_deref()), (ZCASH_ERR_NULL_ARG, Some("params_json is null")));
+            let (status, message) = call(env, &module, method, &one, &[Some("{\"grpcUrl\":1}")], &[]);
+            assert_eq!((status, message.as_deref()), (ZCASH_ERR_INVALID_ARG, Some("params_json is not valid: wrong shape")));
+            let (status, message) = call_with(env, method, &one, &[&lone]);
+            assert_eq!((status, message.as_deref()), (ZCASH_ERR_INVALID_UTF8, Some("params_json is not valid UTF-8")));
+        }
+        assert!(!env.exception_check(), "a builder call left an exception");
+
         // A panic behind the JNI boundary is a status for the write methods too.
         for (method, sig, args) in [
+            (jni_str!("nativeBuildTransaction"), &one, vec![Some("{")]),
+            (jni_str!("nativeBuildIronwoodTransaction"), &one, vec![Some("{")]),
             (jni_str!("nativeParsePczt"), &one, vec![Some("zz")]),
             (jni_str!("nativeFinalizeTransaction"), &one, vec![Some("{")]),
             (jni_str!("nativeBroadcastTransaction"), &two, vec![Some("u"), Some("zz")]),

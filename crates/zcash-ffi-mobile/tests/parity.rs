@@ -31,9 +31,15 @@ const READ_PATH: &[&str] = &[
     "orchardAddressFromUfvk",
     "transactionDetails",
 ];
-const WRITE_PATH: &[&str] = &["parsePczt", "finalizeTransaction", "broadcastTransaction"];
-/// Bound in a later change; moving a name to `WRITE_PATH` is the whole step here.
-const WRITE_PATH_PENDING: &[&str] = &["buildTransaction", "buildIronwoodTransaction"];
+const WRITE_PATH: &[&str] = &[
+    "buildTransaction",
+    "buildIronwoodTransaction",
+    "parsePczt",
+    "finalizeTransaction",
+    "broadcastTransaction",
+];
+/// Write-path exports not bound yet; moving a name to `WRITE_PATH` is the whole step.
+const WRITE_PATH_PENDING: &[&str] = &[];
 /// Key-derivation helpers for development; never bound on a wallet surface.
 const TEST_ONLY: &[&str] = &["testDeriveKeys", "testSignPczt"];
 
@@ -90,6 +96,10 @@ fn sample_for(ty: &str) -> Value {
         "boolean" => json!(true),
         "Uint8Array" => json!([]),
         t if t.starts_with("Array<") => json!([]),
+        // A nested interface: an object with every one of its fields.
+        t if t.starts_with(|c: char| c.is_ascii_uppercase()) => {
+            Value::Object(object_with(t, false))
+        }
         other => panic!("unsupported field type {other}"),
     }
 }
@@ -300,7 +310,7 @@ fn jni_problems(source: &str) -> Vec<String> {
 fn the_jni_registration_matches_the_export_tables_exactly() {
     let problems = jni_problems(JNI_SOURCE);
     assert!(problems.is_empty(), "{problems:#?}");
-    // Eleven methods: the eight mirrored exports and the three handle helpers.
+    // Thirteen methods: the ten mirrored exports and the three handle helpers.
     assert_eq!(
         parse_jni_source(JNI_SOURCE).methods.len(),
         READ_PATH_EXPORTS.len() + WRITE_PATH_EXPORTS.len() + JNI_SUPPORT_METHODS.len()
@@ -745,6 +755,55 @@ fn write_path_output_shapes_carry_the_node_fields_and_optionality() {
 }
 
 #[test]
+fn builder_result_shapes_carry_the_node_fields() {
+    let v5 = || BuildTransactionResult {
+        pczt_hex: "ab".into(),
+        fee_zat: "10000".into(),
+        anchor_height: 1,
+        n_actions_orchard: 2,
+        n_transparent_inputs: 0,
+        n_transparent_outputs: 1,
+    };
+    let v6 = || BuildIronwoodTransactionResult {
+        pczt_hex: "ab".into(),
+        fee_zat: "10000".into(),
+        anchor_height: 1,
+        n_actions_ironwood: 2,
+        n_transparent_inputs: 0,
+        n_transparent_outputs: 1,
+    };
+    assert_shape(
+        "BuildTransactionResult",
+        serde_json::to_value(v5()).unwrap(),
+        serde_json::to_value(v5()).unwrap(),
+    );
+    assert_shape(
+        "BuildIronwoodTransactionResult",
+        serde_json::to_value(v6()).unwrap(),
+        serde_json::to_value(v6()).unwrap(),
+    );
+}
+
+#[test]
+fn builder_inputs_keep_their_optional_fields_optional() {
+    // The two NU8 fields are the ones a spec written before them omits.
+    let mut v = Value::Object(object_with("BuildTransactionParams", true));
+    v["nu8ActivationHeight"] = json!(7);
+    v["regtestActivationHeights"] = json!({"nu6_1": 1, "nu6_2": 2, "nu6_3": 3, "nu8": 8});
+    let p: BuildTransactionParams = serde_json::from_value(v).unwrap();
+    assert_eq!(p.nu8_activation_height, Some(7));
+    let heights = p.regtest_activation_heights.unwrap();
+    assert_eq!(
+        (heights.nu6_1, heights.nu6_2, heights.nu6_3, heights.nu8),
+        (Some(1), Some(2), Some(3), Some(8))
+    );
+    let engine = BuildTransactionParams::into_engine(
+        serde_json::from_value(Value::Object(object_with("BuildTransactionParams", true))).unwrap(),
+    );
+    assert!(engine.is_err(), "the sample amount is not a number");
+}
+
+#[test]
 fn bytes_are_json_arrays_of_numbers_and_amounts_are_strings() {
     let v = serde_json::to_value(pczt(true, true)).unwrap();
     assert_eq!(v["transparentInputs"][0]["prevoutTxid"], json!(vec![5; 32]));
@@ -802,4 +861,13 @@ fn input_shapes_accept_the_node_fields() {
     assert_input::<TransactionDetailsRequest>("TransactionDetailsRequest");
     assert_input::<TransparentPrevout>("TransparentPrevout");
     assert_input::<FinalizeTransactionParams>("FinalizeTransactionParams");
+    assert_input::<RegtestActivationHeightsJs>("RegtestActivationHeightsJs");
+    assert_input::<TransparentInputJs>("TransparentInputJs");
+    // One Rust type serves each pair of interfaces that have the same fields.
+    assert_input::<SpendInputJs>("OrchardSpendInputJs");
+    assert_input::<SpendInputJs>("IronwoodSpendInputJs");
+    assert_input::<OutputRequestJs>("OutputRequestJs");
+    assert_input::<OutputRequestJs>("IronwoodOutputRequestJs");
+    assert_input::<BuildTransactionParams>("BuildTransactionParams");
+    assert_input::<BuildIronwoodTransactionParams>("BuildIronwoodTransactionParams");
 }

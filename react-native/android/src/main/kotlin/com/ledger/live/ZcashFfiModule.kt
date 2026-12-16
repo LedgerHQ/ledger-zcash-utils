@@ -261,6 +261,13 @@ class ZcashFfiModule internal constructor(
 
     private external fun nativeSyncFree(handle: Long)
 
+    private external fun nativeBuildTransaction(paramsJson: String?, outStatus: IntArray): String?
+
+    private external fun nativeBuildIronwoodTransaction(
+        paramsJson: String?,
+        outStatus: IntArray
+    ): String?
+
     private external fun nativeParsePczt(pcztHex: String?, outStatus: IntArray): String?
 
     private external fun nativeFinalizeTransaction(paramsJson: String?, outStatus: IntArray): String?

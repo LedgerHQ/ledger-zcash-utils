@@ -103,6 +103,14 @@ const SYNC_FREE: NativeMethod = native_method! {
     fn native_sync_free(handle: jlong) -> void,
 };
 
+const BUILD_TRANSACTION: NativeMethod = native_method! {
+    fn native_build_transaction(params_json: JString, out_status: [jint]) -> JString,
+};
+
+const BUILD_IRONWOOD_TRANSACTION: NativeMethod = native_method! {
+    fn native_build_ironwood_transaction(params_json: JString, out_status: [jint]) -> JString,
+};
+
 const PARSE_PCZT: NativeMethod = native_method! {
     fn native_parse_pczt(pczt_hex: JString, out_status: [jint]) -> JString,
 };
@@ -116,7 +124,7 @@ const BROADCAST_TRANSACTION: NativeMethod = native_method! {
 };
 
 /// Every method registered on [`KOTLIN_CLASS`].
-const METHODS: [NativeMethod; 11] = [
+const METHODS: [NativeMethod; 13] = [
     ORCHARD_ADDRESS_FROM_UFVK,
     GET_CHAIN_TIP,
     FIND_BLOCK_HEIGHT,
@@ -125,6 +133,8 @@ const METHODS: [NativeMethod; 11] = [
     SYNC_CANCEL,
     SYNC_FINISH,
     SYNC_FREE,
+    BUILD_TRANSACTION,
+    BUILD_IRONWOOD_TRANSACTION,
     PARSE_PCZT,
     FINALIZE_TRANSACTION,
     BROADCAST_TRANSACTION,
@@ -419,5 +429,33 @@ fn native_broadcast_transaction<'local>(
     };
     answer(env, &out_status, || {
         write::broadcast_transaction(&url, &tx_hex)
+    })
+}
+
+fn native_build_transaction<'local>(
+    env: &mut Env<'local>,
+    _this: JObject<'local>,
+    params_json: JString<'local>,
+    out_status: JIntArray<'local>,
+) -> Result<JString<'local>, Error> {
+    let params = match argument(env, &params_json, "params_json") {
+        Ok(v) => v,
+        Err(f) => return reject(env, &out_status, f),
+    };
+    answer(env, &out_status, || write::build_transaction(&params))
+}
+
+fn native_build_ironwood_transaction<'local>(
+    env: &mut Env<'local>,
+    _this: JObject<'local>,
+    params_json: JString<'local>,
+    out_status: JIntArray<'local>,
+) -> Result<JString<'local>, Error> {
+    let params = match argument(env, &params_json, "params_json") {
+        Ok(v) => v,
+        Err(f) => return reject(env, &out_status, f),
+    };
+    answer(env, &out_status, || {
+        write::build_ironwood_transaction(&params)
     })
 }

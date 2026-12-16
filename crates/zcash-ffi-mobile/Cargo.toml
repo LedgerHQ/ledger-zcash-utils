@@ -17,9 +17,9 @@ name = "zcash_ffi_mobile"
 crate-type = ["lib", "staticlib", "cdylib"]
 
 [dependencies]
-# No `multicore`: it only affects Halo2 proving, which the read path never does, and
-# zcash-crypto keeps it off for phones. docs/ffi-mobile.md records the choice and CI
-# fails if it changes by accident.
+# No `multicore` by default: zcash-crypto keeps it off for phones, and CI fails if the
+# default resolution of this crate turns it on by accident. The `multicore` feature
+# below is the opt-in for a build that wants to measure proving on every core.
 zcash-crypto = { path = "../zcash-crypto" }
 zcash-sync   = { path = "../zcash-sync" }
 tokio        = { workspace = true }
@@ -43,6 +43,10 @@ jni          = { workspace = true }
 # and pulls the JVM launcher, so `tests/jni_host.rs` can run the real JNI wrappers
 # in a JVM. Needs a JDK at test time (docs/ffi-mobile.md).
 jni-host-test = ["dep:jni"]
+# Halo 2 proving on every core. Off by default and not enabled by any consumer: it only
+# changes how fast the builders prove, and the shared runtime caps the Rayon pool at
+# `DECRYPT_THREADS` when it starts.
+multicore = ["zcash-crypto/multicore"]
 
 [[test]]
 name = "jni_host"
@@ -63,6 +67,7 @@ orchard               = { workspace = true }
 zcash_keys            = { workspace = true }
 zcash_note_encryption = { workspace = true }
 zcash_primitives      = { workspace = true }
+zcash_transparent     = { workspace = true }
 # Synthetic note tree for the PCZT fixtures the write-path tests prove and sign.
 incrementalmerkletree = { workspace = true }
 shardtree             = { workspace = true }

@@ -1,5 +1,5 @@
-//! Drives the `extern "C"` write path the way a C caller would: `parsePczt`,
-//! `finalizeTransaction` and `broadcastTransaction`, against a local mock of the
+//! Drives the `extern "C"` write path the way a C caller would: the two builders,
+//! `parsePczt`, `finalizeTransaction` and `broadcastTransaction`, against a local mock of the
 //! lightwalletd service. The core crate (`zcash_crypto::{parse, finalize}`) is the
 //! reference every result is compared with. Every returned string is freed.
 
@@ -14,7 +14,10 @@ use serde_json::{json, Value};
 use zcash_ffi_mobile::dto::PcztTransaction;
 use zcash_ffi_mobile::*;
 use zcash_primitives::transaction::Transaction;
-use zcash_protocol::consensus::BranchId;
+use zcash_protocol::consensus::{BranchId, Network, NetworkUpgrade, Parameters};
+
+/// The frontier of an empty note commitment tree is served as an empty string.
+const EMPTY_FRONTIER: &str = "";
 
 const UFVK0: &str = "uview1zkk7f8hp2m5v09kq7h29vkgngwhhvgy2ey32cy5j0kp69g7ju2vqjvnue03u99z382rtkgvj3f8vtqdtxfxvgjytezgt39dqc0lyt2sj084jdq4md69snc3wxdcl8uah8sxw3rrt9pnxnfl3r4xnczapts7gr4l0cuell7dcjv36gkdcsl4axps827xt6fgmfl78zlhddec72tn2p0eqnpkuy7a08puhj97v0ahxuqlyzmyqtldqnc0p3696d9ww8x6mpd56mz6w32twryevru2rx34lf8dtqsp50gar";
 
@@ -378,6 +381,474 @@ fn broadcast_errors() {
     let (status, message) = broadcast(&closed, out["txHex"].as_str().unwrap());
     assert_eq!(status, ZCASH_ERR_ENGINE);
     assert!(!message.is_empty());
+}
+
+// ─── the builders ─────────────────────────────────────────────────────────────
+
+/// Mainnet height well past NU5 and below the 3,590,000 fee switch.
+const ANCHOR: u32 = 2_800_000;
+const TRANSPARENT_RECIPIENT: &str = "t1Hsc1LR8yKnbbe3twRp88p6vFfC5t7DLbs";
+
+fn build(params: &Value) -> (i32, String) {
+    let params = c(&params.to_string());
+    let mut out = std::ptr::null_mut();
+    let status = unsafe { zcash_build_transaction(params.as_ptr(), &mut out) };
+    (status, take(out))
+}
+
+fn build_ironwood(params: &Value) -> (i32, String) {
+    let params = c(&params.to_string());
+    let mut out = std::ptr::null_mut();
+    let status = unsafe { zcash_build_ironwood_transaction(params.as_ptr(), &mut out) };
+    (status, take(out))
+}
+
+/// A mock whose chain tip is `tip`.
+fn mock_with_tip(tip: u64) -> MockServer {
+    MockServer::start(MockConfig {
+        tip,
+        ..MockConfig::default()
+    })
+}
+
+/// A public-to-public build that needs no proof: one transparent input of
+/// 100,000 zat, one transparent output of 10,000 and the change.
+fn transparent_params(url: &str) -> Value {
+    let account = fixture::account();
+    json!({
+        "grpcUrl": url, "transparentAccountPubkey": account.account_pubkey_hex,
+        "network": "mainnet", "seedFingerprint": "42".repeat(32), "accountIndex": 0,
+        "feeZat": "10000", "spends": [],
+        "transparentInputs": [account.transparent_input(100_000)],
+        "outputs": [{"address": TRANSPARENT_RECIPIENT, "valueZat": "10000"}],
+        "anchorHeight": ANCHOR,
+    })
+}
+
+fn heights(v: &Value) -> zcash_crypto::network::RegtestActivationHeights {
+    let h = |k: &str| v.get(k).and_then(Value::as_u64).map(|n| n as u32);
+    zcash_crypto::network::RegtestActivationHeights {
+        overwinter: h("overwinter"),
+        sapling: h("sapling"),
+        blossom: h("blossom"),
+        heartwood: h("heartwood"),
+        canopy: h("canopy"),
+        nu5: h("nu5"),
+        nu6: h("nu6"),
+        nu6_1: h("nu6_1"),
+        nu6_2: h("nu6_2"),
+        nu6_3: h("nu6_3"),
+        nu7: h("nu7"),
+        nu8: h("nu8"),
+    }
+}
+
+/// The engine request for a params object, mapped field by field here and not by
+/// the binding's own conversion, so the two mappings check each other. The
+/// builds in these tests have no spends.
+fn reference_request(p: &Value) -> zcash_sync::craft::CraftRequest {
+    let s = |k: &str| p[k].as_str().map(str::to_string);
+    let u = |k: &str| p.get(k).and_then(Value::as_u64).map(|n| n as u32);
+    zcash_sync::craft::CraftRequest {
+        grpc_url: s("grpcUrl").unwrap(),
+        ufvk: s("ufvk"),
+        transparent_account_pubkey_hex: s("transparentAccountPubkey"),
+        network: s("network"),
+        regtest_activation_heights: p.get("regtestActivationHeights").map(heights),
+        nu8_activation_height: u("nu8ActivationHeight"),
+        seed_fingerprint_hex: s("seedFingerprint").unwrap(),
+        account_index: u("accountIndex").unwrap(),
+        fee_zat: p["feeZat"].as_str().unwrap().parse().unwrap(),
+        anchor_height: u("anchorHeight"),
+        spends: vec![],
+        transparent_inputs: p["transparentInputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| zcash_sync::craft::TransparentInputDto {
+                txid_hex: t["txid"].as_str().unwrap().into(),
+                vout: t["vout"].as_u64().unwrap() as u32,
+                script_pubkey_hex: t["scriptPubKey"].as_str().unwrap().into(),
+                value_zat: t["valueZat"].as_str().unwrap().parse().unwrap(),
+                pubkey_hex: t["pubkey"].as_str().unwrap().into(),
+                derivation_scope: t["derivationScope"].as_u64().unwrap() as u32,
+                address_index: t["addressIndex"].as_u64().unwrap() as u32,
+            })
+            .collect(),
+        outputs: p["outputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| zcash_sync::craft::OutputRequestDto {
+                address: o["address"].as_str().unwrap().into(),
+                value_zat: o["valueZat"].as_str().unwrap().parse().unwrap(),
+                memo: o["memo"].as_str().map(str::to_string),
+                account: o.get("account").and_then(Value::as_u64).map(|n| n as u32),
+            })
+            .collect(),
+    }
+}
+
+fn reference_ironwood_request(p: &Value) -> zcash_sync::craft::IronwoodCraftRequest {
+    let r = reference_request(p);
+    zcash_sync::craft::IronwoodCraftRequest {
+        grpc_url: r.grpc_url,
+        ufvk: r.ufvk.unwrap(),
+        network: r.network,
+        regtest_activation_heights: r.regtest_activation_heights,
+        nu8_activation_height: r.nu8_activation_height,
+        seed_fingerprint_hex: r.seed_fingerprint_hex,
+        account_index: r.account_index,
+        fee_zat: r.fee_zat,
+        anchor_height: r.anchor_height,
+        spends: vec![],
+        transparent_inputs: r.transparent_inputs,
+        outputs: r
+            .outputs
+            .into_iter()
+            .map(|o| zcash_sync::craft::IronwoodOutputRequestDto {
+                address: o.address,
+                value_zat: o.value_zat,
+                memo: o.memo,
+                account: o.account,
+            })
+            .collect(),
+    }
+}
+
+fn engine<T>(future: impl std::future::Future<Output = anyhow::Result<T>>) -> anyhow::Result<T> {
+    tokio::runtime::Runtime::new().unwrap().block_on(future)
+}
+
+/// A refused build comes back as an engine error carrying the engine's own text,
+/// and that text is the one the core gives the same request.
+fn assert_refused_like_the_engine(params: &Value, mentions: &str) {
+    let (status, message) = build(params);
+    assert_eq!(status, ZCASH_ERR_ENGINE, "{message}");
+    let reference = engine_message(engine(zcash_sync::craft::craft_transaction(
+        reference_request(params),
+    )));
+    assert_eq!(message, reference);
+    assert!(
+        message.to_lowercase().contains(mentions),
+        "expected {mentions:?} in: {message}"
+    );
+}
+
+#[test]
+fn a_fee_below_the_mainnet_minimum_is_refused_with_the_engines_text() {
+    let mock = mock_with_tip(ANCHOR as u64 + 10);
+    let mut params = transparent_params(&mock.url);
+    // 1,000 per logical action is only valid from height 3,590,000.
+    params["feeZat"] = json!("2000");
+    assert_refused_like_the_engine(&params, "fee");
+}
+
+#[test]
+fn a_target_too_close_to_the_next_upgrade_is_refused_with_the_engines_text() {
+    let nu7 = u32::from(
+        Network::MainNetwork
+            .activation_height(NetworkUpgrade::Nu7)
+            .expect("mainnet has an NU7 height"),
+    );
+    let tip = nu7 - 2;
+    let mock = mock_with_tip(tip as u64);
+    let mut params = transparent_params(&mock.url);
+    params["anchorHeight"] = json!(tip - 10);
+    assert_refused_like_the_engine(&params, "expiry too close to activation");
+}
+
+#[test]
+fn an_anchor_above_the_tip_is_refused_with_the_engines_text() {
+    let mock = mock_with_tip(ANCHOR as u64 + 10);
+    let mut params = transparent_params(&mock.url);
+    params["anchorHeight"] = json!(ANCHOR + 1_000);
+    assert_refused_like_the_engine(&params, "anchor");
+}
+
+#[test]
+fn regtest_heights_with_a_named_network_and_nu8_with_regtest_are_refused() {
+    let mock = mock_with_tip(ANCHOR as u64 + 10);
+    let mut params = transparent_params(&mock.url);
+    params["regtestActivationHeights"] = json!({"nu5": 1, "nu8": 9});
+    assert_refused_like_the_engine(&params, "regtest");
+
+    let mut params = transparent_params(&mock.url);
+    params["network"] = json!("regtest");
+    params["nu8ActivationHeight"] = json!(5);
+    assert_refused_like_the_engine(&params, "nu8");
+}
+
+#[test]
+fn builder_arguments_are_checked_without_quoting_them() {
+    let mock = mock_with_tip(ANCHOR as u64 + 10);
+    let mut params = transparent_params(&mock.url);
+    params["feeZat"] = json!("12x45-secret");
+    let (status, message) = build(&params);
+    assert_eq!(
+        (status, message.as_str()),
+        (
+            ZCASH_ERR_INVALID_ARG,
+            "invalid fee_zat: invalid digit found in string"
+        )
+    );
+    let mut params = transparent_params(&mock.url);
+    params["outputs"][0]["valueZat"] = json!("-1");
+    let (status, message) = build(&params);
+    assert_eq!(
+        (status, message.as_str()),
+        (
+            ZCASH_ERR_INVALID_ARG,
+            "invalid value_zat: invalid digit found in string"
+        )
+    );
+    let mut params = transparent_params(&mock.url);
+    params.as_object_mut().unwrap().remove("seedFingerprint");
+    assert_eq!(
+        build(&params),
+        (
+            ZCASH_ERR_INVALID_ARG,
+            "params_json is not valid: wrong shape".to_string()
+        )
+    );
+    let (status, message) = build_ironwood(&json!({"grpcUrl": "u"}));
+    assert_eq!(
+        (status, message.as_str()),
+        (
+            ZCASH_ERR_INVALID_ARG,
+            "params_json is not valid: wrong shape"
+        )
+    );
+    let (status, _) = build_ironwood(&json!("not an object"));
+    assert_eq!(status, ZCASH_ERR_INVALID_ARG);
+}
+
+/// What a PCZT means, without the fields that carry fresh randomness (value
+/// commitments, nullifiers' blinding, proofs, ciphertexts, randomizers): the
+/// header, the transparent inputs and outputs as sets, and per bundle its flags,
+/// anchor, value balance and the multiset of action values.
+fn meaning(parsed: &Value) -> Value {
+    let sorted = |items: Vec<Value>| {
+        let mut items = items;
+        items.sort_by_key(|v| v.to_string());
+        Value::Array(items)
+    };
+    let pick =
+        |v: &Value, keys: &[&str]| Value::Array(keys.iter().map(|k| v[*k].clone()).collect());
+    let bundle = |name: &str| -> Value {
+        let b = &parsed[name];
+        if b.is_null() {
+            return Value::Null;
+        }
+        let actions = b["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| pick(a, &["spendValue", "value"]))
+            .collect();
+        json!([b["flags"], b["valueBalance"], b["anchor"], sorted(actions)])
+    };
+    let inputs = parsed["transparentInputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            pick(
+                i,
+                &[
+                    "prevoutTxid",
+                    "prevoutIndex",
+                    "value",
+                    "scriptPubKey",
+                    "sighashType",
+                ],
+            )
+        });
+    let outputs = parsed["transparentOutputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| json!([o["value"], o["scriptPubKey"], o["derivation"].is_null()]));
+    json!({
+        "global": parsed["global"],
+        "inputs": sorted(inputs.collect()),
+        "outputs": sorted(outputs.collect()),
+        "orchard": bundle("orchardBundle"),
+        "ironwood": bundle("ironwoodBundle"),
+    })
+}
+
+fn parsed_by_core(pczt_hex: &str) -> Value {
+    let parsed = zcash_crypto::parse::parse_pczt(&hex::decode(pczt_hex).unwrap()).unwrap();
+    serde_json::to_value(PcztTransaction::from(parsed)).unwrap()
+}
+
+/// Build the same request through the C ABI and through the engine: the two PCZTs
+/// are not the same bytes (a build draws fresh randomness) but mean the same.
+fn assert_same_meaning(via_c: &str, reference: &zcash_crypto::craft::BuildOutput, counts: &[&str]) {
+    let built: Value = serde_json::from_str(via_c).unwrap();
+    assert_eq!(built["feeZat"], json!(reference.fee.to_string()));
+    assert_eq!(built["anchorHeight"], json!(reference.anchor_height));
+    assert_eq!(
+        built["nTransparentInputs"],
+        json!(reference.n_transparent_inputs)
+    );
+    assert_eq!(
+        built["nTransparentOutputs"],
+        json!(reference.n_transparent_outputs)
+    );
+    for key in counts {
+        assert!(built[*key].is_u64(), "{key}");
+    }
+    assert_eq!(
+        meaning(&parsed_by_core(built["pcztHex"].as_str().unwrap())),
+        meaning(&parsed_by_core(&hex::encode(&reference.pczt_bytes)))
+    );
+    // And the C ABI's own parse of it agrees with the core's.
+    let (status, text) = parse(built["pcztHex"].as_str().unwrap());
+    assert_eq!(status, ZCASH_OK, "{text}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&text).unwrap(),
+        parsed_by_core(built["pcztHex"].as_str().unwrap())
+    );
+}
+
+#[test]
+fn a_transparent_v5_build_means_what_the_engine_builds() {
+    let mock = mock_with_tip(ANCHOR as u64 + 10);
+    let params = transparent_params(&mock.url);
+    let (status, text) = build(&params);
+    assert_eq!(status, ZCASH_OK, "{text}");
+    let reference = engine(zcash_sync::craft::craft_transaction(reference_request(
+        &params,
+    )))
+    .unwrap();
+    assert_eq!(reference.n_transparent_inputs, 1);
+    assert_eq!(
+        reference.n_transparent_outputs, 2,
+        "the recipient and the change"
+    );
+    assert_same_meaning(&text, &reference, &["nActionsOrchard"]);
+    let built: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(built["nActionsOrchard"], 0);
+    let parsed = parsed_by_core(built["pcztHex"].as_str().unwrap());
+    assert_eq!(parsed["global"]["txVersion"], 5);
+    assert!(parsed.get("orchardBundle").is_none());
+}
+
+/// Public-to-shielded: a transparent input, a shielded output, no spent note, so
+/// only the anchor is fetched. The mock serves `orchard_tree` / `ironwood_tree`
+/// as the frontier of an empty tree.
+fn shielded_params(url: &str, tip: u32) -> Value {
+    let account = fixture::account();
+    let recipient = zcash_crypto::keys::orchard_address_from_ufvk(&account.ufvk).unwrap();
+    json!({
+        "grpcUrl": url, "ufvk": account.ufvk, "network": "mainnet",
+        "seedFingerprint": "42".repeat(32), "accountIndex": 0, "feeZat": "15000",
+        "spends": [], "transparentInputs": [account.transparent_input(100_000)],
+        "outputs": [{"address": recipient, "valueZat": "10000"}],
+        "anchorHeight": tip - 10,
+    })
+}
+
+#[test]
+fn a_shielded_v5_build_means_what_the_engine_builds() {
+    let tip = ANCHOR + 10;
+    let mock = MockServer::start(MockConfig {
+        tip: tip as u64,
+        orchard_tree: EMPTY_FRONTIER.into(),
+        ..MockConfig::default()
+    });
+    let params = shielded_params(&mock.url, tip);
+    let (status, text) = build(&params);
+    assert_eq!(status, ZCASH_OK, "{text}");
+    let reference = engine(zcash_sync::craft::craft_transaction(reference_request(
+        &params,
+    )))
+    .unwrap();
+    assert_same_meaning(&text, &reference, &["nActionsOrchard"]);
+    let parsed = parsed_by_core(
+        serde_json::from_str::<Value>(&text).unwrap()["pcztHex"]
+            .as_str()
+            .unwrap(),
+    );
+    assert_eq!(parsed["global"]["txVersion"], 5);
+    assert!(parsed["orchardBundle"]["actions"].as_array().unwrap().len() >= 2);
+}
+
+#[test]
+fn a_shielded_v6_build_means_what_the_engine_builds() {
+    let nu6_3 = u32::from(
+        Network::MainNetwork
+            .activation_height(NetworkUpgrade::Nu6_3)
+            .expect("mainnet has an NU6.3 height"),
+    );
+    let tip = nu6_3 + 10;
+    let mock = MockServer::start(MockConfig {
+        tip: tip as u64,
+        ironwood_tree: EMPTY_FRONTIER.into(),
+        ..MockConfig::default()
+    });
+    let params = shielded_params(&mock.url, tip);
+    let (status, text) = build_ironwood(&params);
+    assert_eq!(status, ZCASH_OK, "{text}");
+    let reference = engine(zcash_sync::craft::craft_ironwood_transaction(
+        reference_ironwood_request(&params),
+    ))
+    .unwrap();
+    assert_same_meaning(&text, &reference, &["nActionsIronwood"]);
+    let parsed = parsed_by_core(
+        serde_json::from_str::<Value>(&text).unwrap()["pcztHex"]
+            .as_str()
+            .unwrap(),
+    );
+    assert_eq!(parsed["global"]["txVersion"], 6);
+    assert!(
+        parsed["ironwoodBundle"]["actions"]
+            .as_array()
+            .unwrap()
+            .len()
+            >= 2
+    );
+    assert!(parsed.get("orchardBundle").is_none());
+}
+
+#[test]
+fn builder_errors_never_contain_the_viewing_key() {
+    let tip = ANCHOR + 10;
+    let mock = mock_with_tip(tip as u64);
+    let broken_key = {
+        let ufvk = fixture::account().ufvk;
+        ufvk[..ufvk.len() - 10].to_string()
+    };
+    let mut params = shielded_params(&mock.url, tip);
+    params["ufvk"] = json!(broken_key);
+    for (label, (status, message)) in [("v5", build(&params)), ("v6", build_ironwood(&params))] {
+        assert_eq!(status, ZCASH_ERR_ENGINE, "{label}: {message}");
+        assert_no_leak(&message, &[("the viewing key", broken_key.as_str())], label);
+    }
+    params["outputs"][0]["valueZat"] = json!(broken_key);
+    let (status, message) = build(&params);
+    assert_eq!(status, ZCASH_ERR_INVALID_ARG);
+    assert_no_leak(
+        &message,
+        &[("the viewing key", broken_key.as_str())],
+        "amount",
+    );
+}
+
+#[test]
+fn null_and_non_utf8_builder_arguments_are_rejected() {
+    let bad = CString::new(vec![0x75u8, 0xFF, 0xFE]).unwrap();
+    let mut out: *mut c_char = std::ptr::null_mut();
+    unsafe {
+        for f in [zcash_build_transaction, zcash_build_ironwood_transaction] {
+            assert_eq!(f(std::ptr::null(), &mut out), ZCASH_ERR_NULL_ARG);
+            assert_eq!(f(bad.as_ptr(), std::ptr::null_mut()), ZCASH_ERR_NULL_ARG);
+            assert_eq!(f(bad.as_ptr(), &mut out), ZCASH_ERR_INVALID_UTF8);
+            assert_eq!(take(out), "params_json is not valid UTF-8");
+        }
+    }
 }
 
 // ─── argument handling ────────────────────────────────────────────────────────
