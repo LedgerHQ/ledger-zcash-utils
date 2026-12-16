@@ -57,16 +57,16 @@ An argument that is not valid hex is `ZCASH_ERR_INVALID_ARG`, and the message na
 
 Every function returns an `int` status and writes a C string to `*out`. On `ZCASH_OK` the string is the result; on any negative status except `ZCASH_ERR_NULL_ARG` it is an error message. The caller owns the string and frees it with `zcash_string_free`. On `ZCASH_ERR_NULL_ARG` nothing is written.
 
-| Status                   | Value | Meaning                                                                                            |
-| ------------------------ | ----- | -------------------------------------------------------------------------------------------------- |
-| `ZCASH_OK`               | 0     | Success                                                                                            |
-| `ZCASH_ERR_NULL_ARG`     | -1    | A required pointer was null                                                                        |
-| `ZCASH_ERR_INVALID_UTF8` | -2    | A string argument was not UTF-8                                                                    |
-| `ZCASH_ERR_ENGINE`       | -3    | The engine or the network failed; the message is the engine's own                                  |
-| `ZCASH_ERR_PANIC`        | -4    | A panic was caught at the boundary (a bug)                                                         |
-| `ZCASH_ERR_INTERIOR_NUL` | -5    | The result held a NUL byte and cannot be a C string                                                |
-| `ZCASH_ERR_INVALID_ARG`  | -6    | A JSON argument did not match its type, a hex argument was not hex, or a handle was finished twice |
-| `ZCASH_ERR_CANCELLED`    | -7    | The scan was cancelled                                                                             |
+| Status | Value | Meaning |
+| --- | --- | --- |
+| `ZCASH_OK` | 0 | Success |
+| `ZCASH_ERR_NULL_ARG` | -1 | A required pointer was null |
+| `ZCASH_ERR_INVALID_UTF8` | -2 | A string argument was not UTF-8 |
+| `ZCASH_ERR_ENGINE` | -3 | The engine or the network failed; the message is the engine's own |
+| `ZCASH_ERR_PANIC` | -4 | A panic was caught at the boundary (a bug) |
+| `ZCASH_ERR_INTERIOR_NUL` | -5 | The result held a NUL byte and cannot be a C string |
+| `ZCASH_ERR_INVALID_ARG` | -6 | A JSON argument did not match its type, a hex argument was not hex, or a handle was finished twice |
+| `ZCASH_ERR_CANCELLED` | -7 | The scan was cancelled |
 
 Every entry point runs behind `catch_unwind`, so a panic is a status, never an unwind across the boundary. That relies on `panic = "unwind"`: do not set `panic = "abort"` in a profile used for mobile.
 
