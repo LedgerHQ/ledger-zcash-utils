@@ -90,6 +90,8 @@ No debug symbols are published separately: a crash inside the engine is symbolic
 
 With the stripped archives the 2.11.0 package measured 40.2 MB packed and 85.0 MB unpacked (44.4 MB and 103.9 MB before stripping), with the Apple-silicon-only simulator slice. The registry's per-package size limit is not confirmed, so the first release is its test; the largest earlier package was 33.1 MB packed.
 
+Host size delta of the write path, a proxy and not a device size: `cargo build --profile mobile -p zcash-ffi-mobile` on an Apple-silicon Mac, the tree before the write path (parent of the first write-path commit) against the tree with the five write-path exports. The shared library (`.dylib`, stripped by the profile) grows from 5,276,016 to 8,752,880 bytes (+3.48 MB, +66%). The static archive (`.a`, not stripped, so mostly debug sections) grows from 42,002,544 to 42,409,064 bytes (+0.41 MB). The write path links the Halo2 proving code that the read path never reached. [UNCERTAIN: iOS and Android library sizes and the packed package size are not measured; cross-target builds were not run. Needs the mobile build scripts on a machine with the toolchains.]
+
 ---
 
 ## CLI — macOS universal (`scripts/build-cli-macos.sh`)

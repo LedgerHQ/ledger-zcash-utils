@@ -1,7 +1,7 @@
 /* Zcash mobile FFI: C interface of the read path (chain queries, block scanning,
- * transaction details).
+ * transaction details) and of PCZT parse, finalize and broadcast.
  *
- * Hand-written. The Rust crate keeps `READ_PATH_EXPORTS` in sync with the
+ * Hand-written. The Rust crate keeps `READ_PATH_EXPORTS` and `WRITE_PATH_EXPORTS` in sync with the
  * prototypes below, and a test fails when a symbol listed there is missing here.
  *
  * Contract: every call returns a status. On ZCASH_OK, *out is the result; on any
@@ -33,7 +33,8 @@ extern "C" {
 #define ZCASH_ERR_ENGINE        -3
 #define ZCASH_ERR_PANIC         -4
 #define ZCASH_ERR_INTERIOR_NUL  -5
-/* An argument was not valid JSON for its type, or a handle was already finished. */
+/* An argument was not valid JSON for its type or not valid hex, or a handle was
+ * already finished. */
 #define ZCASH_ERR_INVALID_ARG   -6
 /* The scan was cancelled before it completed. */
 #define ZCASH_ERR_CANCELLED     -7
@@ -58,6 +59,38 @@ int zcash_find_block_height(const char *grpc_url, uint32_t timestamp, char **out
  * *out:          a JSON array of TransactionDetailsResult, in request order. */
 int zcash_transaction_details(const char *grpc_url, const char *requests_json,
                               const char *network, const char *ufvk, char **out);
+
+/* Build and prove a V5 (Orchard) PCZT. BLOCKING: network (chain tip, witnesses)
+ * then Halo 2 proving on the calling thread, seconds per call; the first call of a
+ * process also builds the proving key. A running build cannot be aborted.
+ *
+ * params_json: a BuildTransactionParams object.
+ * *out:        a BuildTransactionResult object; pcztHex is the unsigned PCZT.
+ * A refusal (fee below the ZIP-317 minimum, expiry too close to an upgrade, an
+ * anchor above the tip, ...) is ZCASH_ERR_ENGINE with the engine's own message. */
+int zcash_build_transaction(const char *params_json, char **out);
+
+/* As zcash_build_transaction, for a V6 (Ironwood) PCZT:
+ * BuildIronwoodTransactionParams in, BuildIronwoodTransactionResult out. */
+int zcash_build_ironwood_transaction(const char *params_json, char **out);
+
+/* Decode a PCZT (hex) into the structured transaction a device signer takes.
+ * Non-blocking. *out is a PcztTransaction JSON object; byte fields are arrays of
+ * numbers 0..255. Error messages name the parameter, never its value. */
+int zcash_parse_pczt(const char *pczt_hex, char **out);
+
+/* Inject device signatures into a PCZT and extract the signed transaction.
+ * BLOCKING: Halo 2 proof verification runs here (seconds on a first call, which
+ * builds the verifying key).
+ *
+ * params_json: a FinalizeTransactionParams object.
+ * *out:        {"txHex":"...","txid":"..."}, the txid in big-endian display order. */
+int zcash_finalize_transaction(const char *params_json, char **out);
+
+/* Submit a signed transaction (hex). BLOCKING. *out on ZCASH_OK is the txid as a
+ * plain string, not JSON. A refusal by the server is ZCASH_ERR_ENGINE with the
+ * server's message in *out. */
+int zcash_broadcast_transaction(const char *grpc_url, const char *tx_hex, char **out);
 
 /* A scan in progress: an opaque number, never an address. 0 is never issued
  * and means "no scan". A number is not reused within a process, so a stale one

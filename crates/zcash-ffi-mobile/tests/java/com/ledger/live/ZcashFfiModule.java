@@ -28,4 +28,14 @@ public class ZcashFfiModule {
     public native String nativeSyncFinish(long handle, int[] outStatus);
 
     public native void nativeSyncFree(long handle);
+
+    public native String nativeBuildTransaction(String paramsJson, int[] outStatus);
+
+    public native String nativeBuildIronwoodTransaction(String paramsJson, int[] outStatus);
+
+    public native String nativeParsePczt(String pcztHex, int[] outStatus);
+
+    public native String nativeFinalizeTransaction(String paramsJson, int[] outStatus);
+
+    public native String nativeBroadcastTransaction(String grpcUrl, String txHex, int[] outStatus);
 }

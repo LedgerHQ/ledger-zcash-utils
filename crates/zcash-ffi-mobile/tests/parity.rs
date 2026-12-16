@@ -8,14 +8,15 @@
 //! optionality and the value types (number, string, boolean, array and nested
 //! interface) of the TypeScript interfaces.
 //!
-//! Moving an export from `WRITE_PATH_PENDING` into the mobile table, and adding
-//! its interfaces to the shape lists, is all the write path needs here.
+//! Moving an export from `WRITE_PATH_PENDING` into `WRITE_PATH` and the mobile
+//! table, and adding its interfaces to the shape lists, is all a write-path export
+//! needs here.
 
 use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 use zcash_ffi_mobile::dto::*;
-use zcash_ffi_mobile::{JNI_SUPPORT_METHODS, READ_PATH_EXPORTS};
+use zcash_ffi_mobile::{JNI_SUPPORT_METHODS, READ_PATH_EXPORTS, WRITE_PATH_EXPORTS};
 
 const INDEX_D_TS: &str = include_str!("../../../index.d.ts");
 const HEADER: &str = include_str!("../include/zcash_ffi_mobile.h");
@@ -30,13 +31,15 @@ const READ_PATH: &[&str] = &[
     "orchardAddressFromUfvk",
     "transactionDetails",
 ];
-const WRITE_PATH_PENDING: &[&str] = &[
+const WRITE_PATH: &[&str] = &[
     "buildTransaction",
     "buildIronwoodTransaction",
     "parsePczt",
     "finalizeTransaction",
     "broadcastTransaction",
 ];
+/// Write-path exports not bound yet; moving a name to `WRITE_PATH` is the whole step.
+const WRITE_PATH_PENDING: &[&str] = &[];
 /// Key-derivation helpers for development; never bound on a wallet surface.
 const TEST_ONLY: &[&str] = &["testDeriveKeys", "testSignPczt"];
 
@@ -91,7 +94,12 @@ fn sample_for(ty: &str) -> Value {
         "string" => json!("x"),
         "number" => json!(1),
         "boolean" => json!(true),
+        "Uint8Array" => json!([]),
         t if t.starts_with("Array<") => json!([]),
+        // A nested interface: an object with every one of its fields.
+        t if t.starts_with(|c: char| c.is_ascii_uppercase()) => {
+            Value::Object(object_with(t, false))
+        }
         other => panic!("unsupported field type {other}"),
     }
 }
@@ -118,6 +126,7 @@ fn required_fields(name: &str) -> BTreeSet<String> {
 fn every_node_export_is_classified() {
     let classified: Vec<&str> = READ_PATH
         .iter()
+        .chain(WRITE_PATH)
         .chain(WRITE_PATH_PENDING)
         .chain(TEST_ONLY)
         .copied()
@@ -143,12 +152,13 @@ fn every_node_export_is_classified() {
 }
 
 #[test]
-fn every_read_path_export_has_a_counterpart() {
-    for name in READ_PATH {
+fn every_mirrored_export_has_a_counterpart() {
+    for name in READ_PATH.iter().chain(WRITE_PATH) {
         let entry = READ_PATH_EXPORTS
             .iter()
+            .chain(WRITE_PATH_EXPORTS)
             .find(|e| e.napi_name == *name)
-            .unwrap_or_else(|| panic!("{name} has no entry in READ_PATH_EXPORTS"));
+            .unwrap_or_else(|| panic!("{name} has no entry in the export tables"));
         assert!(
             header_functions().contains(entry.c_symbol),
             "{} is missing from include/zcash_ffi_mobile.h",
@@ -162,7 +172,14 @@ fn every_read_path_export_has_a_counterpart() {
     for entry in READ_PATH_EXPORTS {
         assert!(
             READ_PATH.contains(&entry.napi_name),
-            "{} is not classified",
+            "{} is not classified as read path",
+            entry.napi_name
+        );
+    }
+    for entry in WRITE_PATH_EXPORTS {
+        assert!(
+            WRITE_PATH.contains(&entry.napi_name),
+            "{} is not classified as write path",
             entry.napi_name
         );
     }
@@ -265,6 +282,7 @@ fn jni_problems(source: &str) -> Vec<String> {
     let found = parse_jni_source(source);
     let expected: BTreeSet<(String, String)> = READ_PATH_EXPORTS
         .iter()
+        .chain(WRITE_PATH_EXPORTS)
         .map(|e| (e.jni_method.to_string(), e.jni_signature.to_string()))
         .chain(
             JNI_SUPPORT_METHODS
@@ -292,10 +310,10 @@ fn jni_problems(source: &str) -> Vec<String> {
 fn the_jni_registration_matches_the_export_tables_exactly() {
     let problems = jni_problems(JNI_SOURCE);
     assert!(problems.is_empty(), "{problems:#?}");
-    // Eight methods: the five mirrored exports and the three handle helpers.
+    // Thirteen methods: the ten mirrored exports and the three handle helpers.
     assert_eq!(
         parse_jni_source(JNI_SOURCE).methods.len(),
-        READ_PATH_EXPORTS.len() + JNI_SUPPORT_METHODS.len()
+        READ_PATH_EXPORTS.len() + WRITE_PATH_EXPORTS.len() + JNI_SUPPORT_METHODS.len()
     );
 }
 
@@ -309,7 +327,7 @@ fn a_renamed_jni_method_fails_the_comparison() {
 fn a_missing_jni_registration_fails_the_comparison() {
     // A Windows checkout may turn the source's line endings into CRLF.
     let source = JNI_SOURCE.replace("\r\n", "\n");
-    let removed = source.replace("    SYNC_FREE,\n];", "];");
+    let removed = source.replace("    BROADCAST_TRANSACTION,\n];", "];");
     assert_ne!(
         removed, source,
         "the array layout changed; update this test"
@@ -366,6 +384,7 @@ fn header_functions() -> BTreeSet<String> {
 fn the_header_declares_exactly_the_mirrored_symbols_and_their_helpers() {
     let expected: BTreeSet<String> = READ_PATH_EXPORTS
         .iter()
+        .chain(WRITE_PATH_EXPORTS)
         .map(|e| e.c_symbol.to_string())
         .chain(SUPPORT_SYMBOLS.iter().map(|s| s.to_string()))
         .collect();
@@ -420,6 +439,11 @@ fn check_type(ty: &str, value: &Value, at: &str) -> Result<(), String> {
         "number" => mismatch("number"),
         "boolean" if value.is_boolean() => Ok(()),
         "boolean" => mismatch("boolean"),
+        // Bytes cross as a JSON array of numbers 0..=255.
+        "Uint8Array" => match value.as_array() {
+            Some(items) if items.iter().all(|b| b.as_u64().is_some_and(|b| b <= 255)) => Ok(()),
+            _ => mismatch("Uint8Array"),
+        },
         t if t.starts_with("Array<") && t.ends_with('>') => {
             let element = &t["Array<".len()..t.len() - 1];
             let Some(items) = value.as_array() else {
@@ -577,6 +601,234 @@ fn scan_amounts_are_numbers_and_positions_are_strings() {
         .all(|b| b.is_ascii_digit()));
 }
 
+// ─── write-path output shapes ─────────────────────────────────────────────────
+
+fn derivation() -> PcztBip32Derivation {
+    PcztBip32Derivation {
+        signing_path: "p".into(),
+        pubkey: vec![2; 33],
+        seed_fingerprint: vec![1; 32],
+    }
+}
+
+fn receivers(full: bool) -> Option<Vec<PcztUserAddressReceiver>> {
+    full.then(|| {
+        vec![PcztUserAddressReceiver {
+            typecode: 3,
+            receiver: vec![9; 43],
+        }]
+    })
+}
+
+fn orchard_action(full: bool) -> PcztOrchardAction {
+    let b = |n: usize| vec![7u8; n];
+    PcztOrchardAction {
+        cv_net: b(32),
+        nullifier: b(32),
+        rk: b(32),
+        spend_recipient: b(43),
+        spend_value: "1".into(),
+        spend_rho: b(32),
+        spend_rseed: b(32),
+        alpha: b(32),
+        signing_path: "p".into(),
+        seed_fingerprint: b(32),
+        cmx: b(32),
+        ephemeral_key: b(32),
+        enc_ciphertext: b(580),
+        out_ciphertext: b(80),
+        recipient: b(43),
+        value: "2".into(),
+        rseed: b(32),
+        rcv: b(32),
+        user_address: full.then(|| "u1x".to_string()),
+        user_address_receivers: receivers(full),
+        output_zip32_derivation: full.then(|| PcztZip32Derivation {
+            path: "32'/133'/1'".into(),
+            seed_fingerprint: b(32),
+        }),
+    }
+}
+
+/// Every list holds one item; optional fields are set only when `full`.
+fn pczt(full: bool, bundles: bool) -> PcztTransaction {
+    PcztTransaction {
+        global: PcztGlobal {
+            tx_version: 5,
+            version_group_id: 1,
+            consensus_branch_id: 2,
+            fallback_lock_time: full.then_some(3),
+            expiry_height: 4,
+            coin_type: 133,
+            tx_modifiable: 0,
+        },
+        transparent_inputs: vec![PcztTransparentInput {
+            prevout_txid: vec![5; 32],
+            prevout_index: 0,
+            sequence: full.then_some(u32::MAX),
+            value: "6".into(),
+            script_pubkey: vec![0x76, 0xa9],
+            sighash_type: 1,
+            derivation: derivation(),
+        }],
+        transparent_outputs: vec![PcztTransparentOutput {
+            value: "7".into(),
+            script_pubkey: vec![0x76],
+            derivation: full.then(derivation),
+            user_address: full.then(|| "u1y".to_string()),
+            user_address_receivers: receivers(full),
+        }],
+        orchard_bundle: bundles.then(|| PcztOrchardBundle {
+            actions: vec![orchard_action(full)],
+            flags: 3,
+            value_balance: "-8".into(),
+            anchor: vec![4; 32],
+        }),
+        ironwood_bundle: bundles.then(|| PcztIronwoodBundle {
+            actions: vec![PcztIronwoodAction {
+                action: orchard_action(full),
+                note_plaintext_version: 3,
+            }],
+            flags: 3,
+            value_balance: "-8".into(),
+            anchor: vec![4; 32],
+        }),
+    }
+}
+
+#[test]
+fn write_path_output_shapes_carry_the_node_fields_and_optionality() {
+    let result = |_: ()| FinalizeTransactionResult {
+        tx_hex: "ab".into(),
+        txid: "cd".into(),
+    };
+    assert_shape(
+        "FinalizeTransactionResult",
+        serde_json::to_value(result(())).unwrap(),
+        serde_json::to_value(result(())).unwrap(),
+    );
+
+    let full = serde_json::to_value(pczt(true, true)).unwrap();
+    let bare = serde_json::to_value(pczt(false, true)).unwrap();
+    let none = serde_json::to_value(pczt(false, false)).unwrap();
+    assert_shape("PcztTransaction", full.clone(), none);
+
+    for (name, pick) in [
+        (
+            "PcztGlobal",
+            &(|v: &Value| v["global"].clone()) as &dyn Fn(&Value) -> Value,
+        ),
+        ("PcztTransparentInput", &|v| {
+            v["transparentInputs"][0].clone()
+        }),
+        ("PcztTransparentOutput", &|v| {
+            v["transparentOutputs"][0].clone()
+        }),
+        ("PcztOrchardBundle", &|v| v["orchardBundle"].clone()),
+        ("PcztOrchardAction", &|v| {
+            v["orchardBundle"]["actions"][0].clone()
+        }),
+        ("PcztIronwoodBundle", &|v| v["ironwoodBundle"].clone()),
+        ("PcztIronwoodAction", &|v| {
+            v["ironwoodBundle"]["actions"][0].clone()
+        }),
+    ] {
+        assert_shape(name, pick(&full), pick(&bare));
+    }
+    // Interfaces whose fields are all required, taken from the full value.
+    for (name, value) in [
+        (
+            "PcztBip32Derivation",
+            full["transparentInputs"][0]["derivation"].clone(),
+        ),
+        (
+            "PcztUserAddressReceiver",
+            full["transparentOutputs"][0]["userAddressReceivers"][0].clone(),
+        ),
+        (
+            "PcztZip32Derivation",
+            full["orchardBundle"]["actions"][0]["outputZip32Derivation"].clone(),
+        ),
+    ] {
+        assert_shape(name, value.clone(), value);
+    }
+}
+
+#[test]
+fn builder_result_shapes_carry_the_node_fields() {
+    let v5 = || BuildTransactionResult {
+        pczt_hex: "ab".into(),
+        fee_zat: "10000".into(),
+        anchor_height: 1,
+        n_actions_orchard: 2,
+        n_transparent_inputs: 0,
+        n_transparent_outputs: 1,
+    };
+    let v6 = || BuildIronwoodTransactionResult {
+        pczt_hex: "ab".into(),
+        fee_zat: "10000".into(),
+        anchor_height: 1,
+        n_actions_ironwood: 2,
+        n_transparent_inputs: 0,
+        n_transparent_outputs: 1,
+    };
+    assert_shape(
+        "BuildTransactionResult",
+        serde_json::to_value(v5()).unwrap(),
+        serde_json::to_value(v5()).unwrap(),
+    );
+    assert_shape(
+        "BuildIronwoodTransactionResult",
+        serde_json::to_value(v6()).unwrap(),
+        serde_json::to_value(v6()).unwrap(),
+    );
+}
+
+#[test]
+fn builder_inputs_keep_their_optional_fields_optional() {
+    // The two NU8 fields are the ones a spec written before them omits.
+    let mut v = Value::Object(object_with("BuildTransactionParams", true));
+    v["nu8ActivationHeight"] = json!(7);
+    v["regtestActivationHeights"] = json!({"nu6_1": 1, "nu6_2": 2, "nu6_3": 3, "nu8": 8});
+    let p: BuildTransactionParams = serde_json::from_value(v).unwrap();
+    assert_eq!(p.nu8_activation_height, Some(7));
+    let heights = p.regtest_activation_heights.unwrap();
+    assert_eq!(
+        (heights.nu6_1, heights.nu6_2, heights.nu6_3, heights.nu8),
+        (Some(1), Some(2), Some(3), Some(8))
+    );
+    let engine = BuildTransactionParams::into_engine(
+        serde_json::from_value(Value::Object(object_with("BuildTransactionParams", true))).unwrap(),
+    );
+    assert!(engine.is_err(), "the sample amount is not a number");
+}
+
+#[test]
+fn bytes_are_json_arrays_of_numbers_and_amounts_are_strings() {
+    let v = serde_json::to_value(pczt(true, true)).unwrap();
+    assert_eq!(v["transparentInputs"][0]["prevoutTxid"], json!(vec![5; 32]));
+    assert_eq!(v["transparentInputs"][0]["value"], json!("6"));
+    assert_eq!(v["orchardBundle"]["valueBalance"], json!("-8"));
+    assert_eq!(v["transparentOutputs"][0]["scriptPubKey"], json!([0x76]));
+    // Both builders' Ironwood action is the Orchard action plus one field.
+    let ironwood = v["ironwoodBundle"]["actions"][0].as_object().unwrap();
+    assert_eq!(
+        ironwood.len(),
+        v["orchardBundle"]["actions"][0].as_object().unwrap().len() + 1
+    );
+    assert_eq!(ironwood["notePlaintextVersion"], json!(3));
+}
+
+#[test]
+fn the_type_check_rejects_bytes_that_are_not_numbers_in_range() {
+    let mut v = serde_json::to_value(pczt(true, true)).unwrap();
+    assert_eq!(check_value_types("PcztTransaction", &v, "p"), Ok(()));
+    v["transparentInputs"][0]["prevoutTxid"] = json!("abcd");
+    assert!(check_value_types("PcztTransaction", &v, "p").is_err());
+    v["transparentInputs"][0]["prevoutTxid"] = json!([256]);
+    assert!(check_value_types("PcztTransaction", &v, "p").is_err());
+}
+
 // ─── input shapes ─────────────────────────────────────────────────────────────
 
 fn object_with(name: &str, only_required: bool) -> serde_json::Map<String, Value> {
@@ -608,4 +860,14 @@ fn input_shapes_accept_the_node_fields() {
     assert_input::<SyncParams>("SyncParams");
     assert_input::<TransactionDetailsRequest>("TransactionDetailsRequest");
     assert_input::<TransparentPrevout>("TransparentPrevout");
+    assert_input::<FinalizeTransactionParams>("FinalizeTransactionParams");
+    assert_input::<RegtestActivationHeightsJs>("RegtestActivationHeightsJs");
+    assert_input::<TransparentInputJs>("TransparentInputJs");
+    // One Rust type serves each pair of interfaces that have the same fields.
+    assert_input::<SpendInputJs>("OrchardSpendInputJs");
+    assert_input::<SpendInputJs>("IronwoodSpendInputJs");
+    assert_input::<OutputRequestJs>("OutputRequestJs");
+    assert_input::<OutputRequestJs>("IronwoodOutputRequestJs");
+    assert_input::<BuildTransactionParams>("BuildTransactionParams");
+    assert_input::<BuildIronwoodTransactionParams>("BuildIronwoodTransactionParams");
 }
