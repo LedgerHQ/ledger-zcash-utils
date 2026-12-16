@@ -1,7 +1,7 @@
 //! The C ABI: every `extern "C"` export of the library.
 //!
 //! Each export checks its pointers, decodes its arguments and calls the shared
-//! function in [`crate::core::read`] through [`ffi_call`], which also turns a
+//! function in [`crate::core::read`] or [`crate::core::write`] through [`ffi_call`], which also turns a
 //! panic into [`ZCASH_ERR_PANIC`].
 
 use std::ffi::CString;
@@ -9,6 +9,7 @@ use std::os::raw::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use crate::core::read::{self, ZcashSyncHandle};
+use crate::core::write;
 use crate::{
     ffi_call, read_c_str, read_opt_c_str, write_out, ZCASH_ERR_NULL_ARG, ZCASH_ERR_PANIC, ZCASH_OK,
 };
@@ -182,6 +183,65 @@ pub unsafe extern "C" fn zcash_sync_finish(handle: ZcashSyncHandle, out: *mut *m
 #[no_mangle]
 pub extern "C" fn zcash_sync_free(handle: ZcashSyncHandle) {
     let _ = catch_unwind(AssertUnwindSafe(|| read::sync_free(handle)));
+}
+
+/// Decode a PCZT (hex) into the structured transaction a device signer takes.
+/// Non-blocking. `*out` is a `PcztTransaction` JSON object (byte fields are
+/// arrays of numbers).
+///
+/// # Safety
+/// `pczt_hex` must be a NUL-terminated C string and `out` a writable pointer.
+/// Ownership of `*out` as in [`zcash_get_chain_tip`].
+#[no_mangle]
+pub unsafe extern "C" fn zcash_parse_pczt(pczt_hex: *const c_char, out: *mut *mut c_char) -> i32 {
+    if pczt_hex.is_null() || out.is_null() {
+        return ZCASH_ERR_NULL_ARG;
+    }
+    ffi_call(out, || write::parse_pczt(read_c_str(pczt_hex, "pczt_hex")?))
+}
+
+/// Inject device signatures into a PCZT and extract the signed transaction.
+/// Blocking: Halo 2 proof verification runs here. `*out` is
+/// `{"txHex":"...","txid":"..."}`, the txid in big-endian display order.
+///
+/// # Safety
+/// `params_json` must be a NUL-terminated C string and `out` a writable pointer.
+/// Ownership of `*out` as in [`zcash_get_chain_tip`].
+#[no_mangle]
+pub unsafe extern "C" fn zcash_finalize_transaction(
+    params_json: *const c_char,
+    out: *mut *mut c_char,
+) -> i32 {
+    if params_json.is_null() || out.is_null() {
+        return ZCASH_ERR_NULL_ARG;
+    }
+    ffi_call(out, || {
+        write::finalize_transaction(read_c_str(params_json, "params_json")?)
+    })
+}
+
+/// Submit a signed transaction (hex). Blocking. On success `*out` is the txid as
+/// a plain string, not JSON; a refusal by the server comes back as an engine
+/// error carrying the server's message.
+///
+/// # Safety
+/// `grpc_url` and `tx_hex` must be NUL-terminated C strings and `out` a writable
+/// pointer. Ownership of `*out` as in [`zcash_get_chain_tip`].
+#[no_mangle]
+pub unsafe extern "C" fn zcash_broadcast_transaction(
+    grpc_url: *const c_char,
+    tx_hex: *const c_char,
+    out: *mut *mut c_char,
+) -> i32 {
+    if grpc_url.is_null() || tx_hex.is_null() || out.is_null() {
+        return ZCASH_ERR_NULL_ARG;
+    }
+    ffi_call(out, || {
+        write::broadcast_transaction(
+            read_c_str(grpc_url, "grpc_url")?,
+            read_c_str(tx_hex, "tx_hex")?,
+        )
+    })
 }
 
 #[cfg(test)]
@@ -409,5 +469,38 @@ mod tests {
     fn cancel_and_free_accept_the_zero_handle() {
         zcash_sync_cancel(0);
         zcash_sync_free(0);
+    }
+    /// Runs `call` with a panic forced at the boundary, then once more normally.
+    fn assert_panic_is_caught_then_recovers(call: impl Fn() -> (i32, String), after: i32) {
+        test_hooks::set_call_panic(true);
+        let (status, message) = call();
+        test_hooks::set_call_panic(false);
+        assert_eq!(status, ZCASH_ERR_PANIC);
+        assert_eq!(message, "panic caught at FFI boundary");
+        assert_eq!(call().0, after, "the next call must work");
+    }
+
+    #[test]
+    fn forced_panic_in_the_write_exports_is_caught_and_the_next_call_works() {
+        let text = CString::new("zz").unwrap();
+        let run = |f: unsafe extern "C" fn(*const c_char, *mut *mut c_char) -> i32| {
+            let mut out: *mut c_char = std::ptr::null_mut();
+            let status = unsafe { f(text.as_ptr(), &mut out) };
+            (status, take(out))
+        };
+        assert_panic_is_caught_then_recovers(|| run(zcash_parse_pczt), ZCASH_ERR_INVALID_ARG);
+        assert_panic_is_caught_then_recovers(
+            || run(zcash_finalize_transaction),
+            ZCASH_ERR_INVALID_ARG,
+        );
+        assert_panic_is_caught_then_recovers(
+            || {
+                let mut out: *mut c_char = std::ptr::null_mut();
+                let status =
+                    unsafe { zcash_broadcast_transaction(text.as_ptr(), text.as_ptr(), &mut out) };
+                (status, take(out))
+            },
+            ZCASH_ERR_INVALID_ARG,
+        );
     }
 }

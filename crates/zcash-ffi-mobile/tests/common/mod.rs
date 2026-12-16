@@ -1,5 +1,6 @@
 //! A plaintext h2 mock of the `CompactTxStreamer` service, enough for the read
-//! path: `GetLatestBlock`, `GetBlock`, `GetBlockRange` and `GetTransaction`.
+//! path and for broadcast: `GetLatestBlock`, `GetBlock`, `GetBlockRange`,
+//! `GetTransaction` and `SendTransaction`.
 //!
 //! The service is hand-routed by RPC path, as the mock in `zcash-sync` is, because
 //! `zcash_client_backend` generates only the client. An RPC the engine starts
@@ -10,12 +11,14 @@
 
 #![allow(dead_code)]
 
+pub mod fixture;
+
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -24,7 +27,7 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tonic::codegen::http;
 use zcash_client_backend::proto::compact_formats::CompactBlock;
 use zcash_client_backend::proto::service::{
-    BlockId, BlockRange, ChainSpec, RawTransaction, TxFilter,
+    BlockId, BlockRange, ChainSpec, RawTransaction, SendResponse, TxFilter,
 };
 
 const SERVICE: &str = "/cash.z.wallet.sdk.rpc.CompactTxStreamer/";
@@ -47,6 +50,12 @@ pub struct MockConfig {
     pub transactions: HashMap<String, Vec<u8>>,
     /// Blocks served in place of the empty block of that height.
     pub blocks: HashMap<u64, CompactBlock>,
+    /// `errorCode` of the `SendTransaction` answer; non-zero is a refusal.
+    pub send_error_code: i32,
+    /// `errorMessage` of the `SendTransaction` answer.
+    pub send_error_message: String,
+    /// Raw transactions `SendTransaction` received, in order.
+    pub sent: Arc<Mutex<Vec<Vec<u8>>>>,
 }
 
 impl Default for MockConfig {
@@ -58,12 +67,16 @@ impl Default for MockConfig {
             range_error_after: None,
             transactions: HashMap::new(),
             blocks: HashMap::new(),
+            send_error_code: 0,
+            send_error_message: String::new(),
+            sent: Arc::new(Mutex::new(Vec::new())),
         }
     }
 }
 
 pub struct MockServer {
     pub url: String,
+    sent: Arc<Mutex<Vec<Vec<u8>>>>,
     open_connections: Arc<AtomicUsize>,
     total_connections: Arc<AtomicUsize>,
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
@@ -74,6 +87,7 @@ impl MockServer {
     pub fn start(config: MockConfig) -> MockServer {
         let open = Arc::new(AtomicUsize::new(0));
         let total = Arc::new(AtomicUsize::new(0));
+        let sent = config.sent.clone();
         let (addr_tx, addr_rx) = std::sync::mpsc::channel();
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
 
@@ -115,11 +129,17 @@ impl MockServer {
         let addr = addr_rx.recv().unwrap();
         MockServer {
             url: format!("http://{addr}"),
+            sent,
             open_connections: open,
             total_connections: total,
             shutdown: Some(shutdown_tx),
             thread: Some(thread),
         }
+    }
+
+    /// Raw transactions `SendTransaction` received so far.
+    pub fn sent(&self) -> Vec<Vec<u8>> {
+        self.sent.lock().unwrap().clone()
     }
 
     /// TCP connections currently open to the mock.
@@ -329,6 +349,17 @@ impl tonic::codegen::Service<http::Request<tonic::body::Body>> for MockStreamer 
                         }
                     }));
                     let codec = tonic_prost::ProstCodec::<RawTransaction, TxFilter>::default();
+                    Ok(tonic::server::Grpc::new(codec).unary(svc, req).await)
+                }
+                "SendTransaction" => {
+                    let svc = Unary(Arc::new(move |tx: RawTransaction| {
+                        config.sent.lock().unwrap().push(tx.data);
+                        Ok(SendResponse {
+                            error_code: config.send_error_code,
+                            error_message: config.send_error_message.clone(),
+                        })
+                    }));
+                    let codec = tonic_prost::ProstCodec::<SendResponse, RawTransaction>::default();
                     Ok(tonic::server::Grpc::new(codec).unary(svc, req).await)
                 }
                 other => Ok(tonic::Status::unimplemented(other.to_string()).into_http()),

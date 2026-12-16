@@ -3,7 +3,7 @@
 //! iOS calls the `extern "C"` functions of [`super::c`] directly. The JVM has no
 //! C FFI, only JNI, so Android gets functions shaped the way JNI expects. Like
 //! the C ABI they only decode arguments and call the shared functions in
-//! [`crate::core::read`], so the two doorways answer identically.
+//! [`crate::core::read`] and [`crate::core::write`], so the two doorways answer identically.
 //!
 //! # Why the methods are registered rather than exported
 //!
@@ -26,7 +26,8 @@
 //! with an empty string as its return value on success.
 //!
 //! Every method name and signature below is listed in
-//! [`READ_PATH_EXPORTS`](crate::READ_PATH_EXPORTS) and
+//! [`READ_PATH_EXPORTS`](crate::READ_PATH_EXPORTS),
+//! [`WRITE_PATH_EXPORTS`](crate::WRITE_PATH_EXPORTS) and
 //! [`JNI_SUPPORT_METHODS`](crate::JNI_SUPPORT_METHODS); `tests/parity.rs`
 //! compares those tables with this file's source, so a rename or a missing
 //! registration fails a host test.
@@ -47,7 +48,7 @@ use jni::refs::Reference;
 use jni::sys::{jint, jlong, JNI_ERR};
 use jni::{jni_str, native_method, Env, JNIVersion, JavaVM, NativeMethod};
 
-use crate::core::read;
+use crate::core::{read, write};
 use crate::{guard, timestamp_from_java, Failure, ZCASH_ERR_INVALID_UTF8, ZCASH_ERR_NULL_ARG};
 
 /// The Kotlin class these implementations back.
@@ -102,8 +103,20 @@ const SYNC_FREE: NativeMethod = native_method! {
     fn native_sync_free(handle: jlong) -> void,
 };
 
+const PARSE_PCZT: NativeMethod = native_method! {
+    fn native_parse_pczt(pczt_hex: JString, out_status: [jint]) -> JString,
+};
+
+const FINALIZE_TRANSACTION: NativeMethod = native_method! {
+    fn native_finalize_transaction(params_json: JString, out_status: [jint]) -> JString,
+};
+
+const BROADCAST_TRANSACTION: NativeMethod = native_method! {
+    fn native_broadcast_transaction(grpc_url: JString, tx_hex: JString, out_status: [jint]) -> JString,
+};
+
 /// Every method registered on [`KOTLIN_CLASS`].
-const METHODS: [NativeMethod; 8] = [
+const METHODS: [NativeMethod; 11] = [
     ORCHARD_ADDRESS_FROM_UFVK,
     GET_CHAIN_TIP,
     FIND_BLOCK_HEIGHT,
@@ -112,6 +125,9 @@ const METHODS: [NativeMethod; 8] = [
     SYNC_CANCEL,
     SYNC_FINISH,
     SYNC_FREE,
+    PARSE_PCZT,
+    FINALIZE_TRANSACTION,
+    BROADCAST_TRANSACTION,
 ];
 
 /// Called by the JVM when `System.loadLibrary("zcash_ffi_mobile")` succeeds.
@@ -358,4 +374,50 @@ fn native_sync_free<'local>(
 ) -> Result<(), Error> {
     let _ = catch_unwind(AssertUnwindSafe(|| read::sync_free(handle as u64)));
     Ok(())
+}
+
+fn native_parse_pczt<'local>(
+    env: &mut Env<'local>,
+    _this: JObject<'local>,
+    pczt_hex: JString<'local>,
+    out_status: JIntArray<'local>,
+) -> Result<JString<'local>, Error> {
+    let pczt_hex = match argument(env, &pczt_hex, "pczt_hex") {
+        Ok(v) => v,
+        Err(f) => return reject(env, &out_status, f),
+    };
+    answer(env, &out_status, || write::parse_pczt(&pczt_hex))
+}
+
+fn native_finalize_transaction<'local>(
+    env: &mut Env<'local>,
+    _this: JObject<'local>,
+    params_json: JString<'local>,
+    out_status: JIntArray<'local>,
+) -> Result<JString<'local>, Error> {
+    let params = match argument(env, &params_json, "params_json") {
+        Ok(v) => v,
+        Err(f) => return reject(env, &out_status, f),
+    };
+    answer(env, &out_status, || write::finalize_transaction(&params))
+}
+
+fn native_broadcast_transaction<'local>(
+    env: &mut Env<'local>,
+    _this: JObject<'local>,
+    grpc_url: JString<'local>,
+    tx_hex: JString<'local>,
+    out_status: JIntArray<'local>,
+) -> Result<JString<'local>, Error> {
+    let url = match argument(env, &grpc_url, "grpc_url") {
+        Ok(v) => v,
+        Err(f) => return reject(env, &out_status, f),
+    };
+    let tx_hex = match argument(env, &tx_hex, "tx_hex") {
+        Ok(v) => v,
+        Err(f) => return reject(env, &out_status, f),
+    };
+    answer(env, &out_status, || {
+        write::broadcast_transaction(&url, &tx_hex)
+    })
 }

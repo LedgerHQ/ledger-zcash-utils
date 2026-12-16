@@ -1,4 +1,5 @@
-//! iOS and Android binding of the Zcash read path.
+//! iOS and Android binding of the Zcash read path, and of PCZT parse, finalize and
+//! broadcast.
 //!
 //! Sibling to `zcash-ffi-node`: same engine (`zcash-crypto`, `zcash-sync`),
 //! different doorway. Where the Node crate exposes `#[napi]` functions to a JS
@@ -10,7 +11,8 @@
 //! same shared functions in `core::read` as the C ABI does, so the two cannot
 //! drift.
 //!
-//! The write path (building and signing transactions) is not bound here.
+//! The PCZT builders (`buildTransaction`, `buildIronwoodTransaction`) are not
+//! bound here yet; no key material is bound at all (see `docs/ffi-mobile.md`).
 //!
 //! # Calling convention
 //!
@@ -48,7 +50,8 @@
 //!
 //! # Privacy
 //!
-//! A viewing key reveals an account's whole history. No error string or log line
+//! A viewing key reveals an account's whole history, and a PCZT or a transaction
+//! in hex reveals what is being spent and paid. No error string or log line
 //! built here contains an input value; only parameter names appear. Engine
 //! errors are passed through verbatim, as the Node binding passes them.
 //!
@@ -65,8 +68,9 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 pub use crate::core::read::ZcashSyncHandle;
 pub use ffi::c::{
-    zcash_find_block_height, zcash_get_chain_tip, zcash_orchard_address_from_ufvk,
-    zcash_string_free, zcash_sync_cancel, zcash_sync_finish, zcash_sync_free, zcash_sync_start,
+    zcash_broadcast_transaction, zcash_finalize_transaction, zcash_find_block_height,
+    zcash_get_chain_tip, zcash_orchard_address_from_ufvk, zcash_parse_pczt, zcash_string_free,
+    zcash_sync_cancel, zcash_sync_finish, zcash_sync_free, zcash_sync_start,
     zcash_transaction_details,
 };
 
@@ -82,7 +86,8 @@ pub const ZCASH_ERR_ENGINE: i32 = -3;
 pub const ZCASH_ERR_PANIC: i32 = -4;
 /// The produced string contained an interior NUL and cannot cross the C ABI.
 pub const ZCASH_ERR_INTERIOR_NUL: i32 = -5;
-/// An argument was not valid JSON for its type, or a handle was already finished.
+/// An argument was not valid JSON for its type or not valid hex, or a handle was
+/// already finished.
 pub const ZCASH_ERR_INVALID_ARG: i32 = -6;
 /// The scan was cancelled before it completed.
 pub const ZCASH_ERR_CANCELLED: i32 = -7;
@@ -90,7 +95,7 @@ pub const ZCASH_ERR_CANCELLED: i32 = -7;
 /// A status code and the message that goes with it.
 pub(crate) type Failure = (i32, String);
 
-/// One read-path operation, in each of its three spellings.
+/// One mirrored operation, in each of its three spellings.
 pub struct MobileExport {
     /// The name of the Node binding's export (`index.d.ts`).
     pub napi_name: &'static str,
@@ -114,8 +119,7 @@ pub const JNI_SUPPORT_METHODS: &[(&str, &str)] = &[
 
 /// The read-path exports of the Node binding that this crate mirrors.
 ///
-/// `tests/parity.rs` checks it against `index.d.ts` and the header. The write
-/// path appends its own entries here.
+/// `tests/parity.rs` checks it against `index.d.ts` and the header.
 pub const READ_PATH_EXPORTS: &[MobileExport] = &[
     MobileExport {
         napi_name: "getChainTip",
@@ -146,6 +150,29 @@ pub const READ_PATH_EXPORTS: &[MobileExport] = &[
         c_symbol: "zcash_transaction_details",
         jni_method: "nativeTransactionDetails",
         jni_signature: "(String, String, String, String, int[]) -> String",
+    },
+];
+
+/// The write-path exports of the Node binding that this crate mirrors. The two
+/// builders are not in it yet; `tests/parity.rs` lists them as pending.
+pub const WRITE_PATH_EXPORTS: &[MobileExport] = &[
+    MobileExport {
+        napi_name: "parsePczt",
+        c_symbol: "zcash_parse_pczt",
+        jni_method: "nativeParsePczt",
+        jni_signature: "(String, int[]) -> String",
+    },
+    MobileExport {
+        napi_name: "finalizeTransaction",
+        c_symbol: "zcash_finalize_transaction",
+        jni_method: "nativeFinalizeTransaction",
+        jni_signature: "(String, int[]) -> String",
+    },
+    MobileExport {
+        napi_name: "broadcastTransaction",
+        c_symbol: "zcash_broadcast_transaction",
+        jni_method: "nativeBroadcastTransaction",
+        jni_signature: "(String, String, int[]) -> String",
     },
 ];
 
@@ -327,6 +354,21 @@ mod tests {
         c.dedup();
         assert_eq!(napi.len(), READ_PATH_EXPORTS.len());
         assert_eq!(c.len(), READ_PATH_EXPORTS.len());
+    }
+
+    #[test]
+    fn write_path_table_names_are_unique_and_disjoint_from_the_read_path() {
+        let all: Vec<_> = READ_PATH_EXPORTS.iter().chain(WRITE_PATH_EXPORTS).collect();
+        for pick in [
+            |e: &&MobileExport| e.napi_name,
+            |e: &&MobileExport| e.c_symbol,
+            |e: &&MobileExport| e.jni_method,
+        ] {
+            let mut names: Vec<_> = all.iter().map(pick).collect();
+            names.sort();
+            names.dedup();
+            assert_eq!(names.len(), all.len());
+        }
     }
 
     #[test]

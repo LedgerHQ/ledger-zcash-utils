@@ -24,13 +24,13 @@ use crate::{
     Failure, ZCASH_ERR_CANCELLED, ZCASH_ERR_ENGINE, ZCASH_ERR_INVALID_ARG, ZCASH_ERR_PANIC,
 };
 
-fn engine_failure(e: impl std::fmt::Display) -> Failure {
+pub(crate) fn engine_failure(e: impl std::fmt::Display) -> Failure {
     (ZCASH_ERR_ENGINE, e.to_string())
 }
 
 /// A JSON argument that failed to decode. Only the kind of failure is reported:
 /// serde's own text can quote the offending value.
-fn invalid_json(name: &str, e: &serde_json::Error) -> Failure {
+pub(crate) fn invalid_json(name: &str, e: &serde_json::Error) -> Failure {
     let kind = match e.classify() {
         serde_json::error::Category::Io => "unreadable",
         serde_json::error::Category::Syntax => "malformed JSON",
@@ -43,7 +43,7 @@ fn invalid_json(name: &str, e: &serde_json::Error) -> Failure {
     )
 }
 
-fn to_json<T: serde::Serialize>(value: &T) -> Result<String, Failure> {
+pub(crate) fn to_json<T: serde::Serialize>(value: &T) -> Result<String, Failure> {
     serde_json::to_string(value).map_err(engine_failure)
 }
 
