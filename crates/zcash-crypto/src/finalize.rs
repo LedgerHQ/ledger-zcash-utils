@@ -42,7 +42,7 @@ use pczt::{
     },
     Pczt,
 };
-use zcash_protocol::consensus::BranchId;
+use zcash_protocol::consensus::{BranchId, NetworkConstants, NetworkType};
 
 use crate::circuit::orchard_circuit_version_for;
 use crate::error::Error;
@@ -107,6 +107,20 @@ pub(crate) fn verifying_key_for(consensus_branch_id: u32) -> &'static VerifyingK
         Some(OrchardCircuitVersion::PostNu6_3) => post_nu6_3_verifying_key(),
         _ => verifying_key(),
     }
+}
+
+/// The PCZT Signer role for the network the PCZT itself names through its coin type.
+///
+/// The Signer checks its network against the PCZT's; this layer holds no keys and only
+/// applies signatures the device produced, so the PCZT is the one source of that network.
+/// Regtest shares the testnet coin type.
+pub(crate) fn pczt_signer(pczt: Pczt) -> Result<Signer, pczt::roles::signer::Error> {
+    let network = if *pczt.global().coin_type() == NetworkType::Main.coin_type() {
+        NetworkType::Main
+    } else {
+        NetworkType::Test
+    };
+    Signer::new(pczt, network)
 }
 
 /// Inject device signatures into a proven PCZT and extract the final transaction —
@@ -189,7 +203,7 @@ pub fn finalize_transaction(inputs: FinalizeInputs) -> Result<FinalizeOutput, Er
     //    `SignerError::InvalidExternalSignature` on mismatch), so a mis-ordered or
     //    wrong signature fails closed rather than producing an invalid transaction.
     let mut signer =
-        Signer::new(pczt).map_err(|e| Error::Finalize(format!("Signer::new: {e:?}")))?;
+        pczt_signer(pczt).map_err(|e| Error::Finalize(format!("Signer::new: {e:?}")))?;
     for (action_idx, sig_bytes) in unsigned.iter().zip(inputs.orchard_signatures.iter()) {
         let sig = redpallas::Signature::<redpallas::SpendAuth>::from(*sig_bytes);
         signer
@@ -301,6 +315,7 @@ fn stamp_transparent_hash160_preimages(pczt: Pczt) -> Result<Pczt, Error> {
     let mut precondition_error: Option<Error> = None;
 
     let updated = Updater::new(pczt)
+        .map_err(|e| Error::Finalize(format!("PCZT Updater: {e:?}")))?
         .update_transparent_with(|mut updater| {
             // Collect each input's candidate pubkeys (its `bip32_derivation` keys)
             // before mutating, to avoid overlapping immutable/mutable borrows of
@@ -494,7 +509,6 @@ mod tests {
         tree::MerkleHashOrchard,
         value::NoteValue,
     };
-    use pczt::roles::signer::Signer as PcztSigner;
     use shardtree::{store::memory::MemoryShardStore, ShardTree};
     use zcash_primitives::transaction::Transaction;
     use zcash_protocol::consensus::BranchId;
@@ -620,7 +634,7 @@ mod tests {
             .map(|(i, _)| i)
             .collect();
 
-        let mut signer = PcztSigner::new(pczt).expect("sign_unsigned_actions: Signer::new");
+        let mut signer = pczt_signer(pczt).expect("sign_unsigned_actions: Signer::new");
         for idx in &unsigned_indices {
             signer
                 .sign_orchard(UnwrapErr(SysRng), *idx, ask)
@@ -771,7 +785,7 @@ mod tests {
         use secp256k1::Message;
 
         let pczt = Pczt::parse(pczt_bytes).expect("valid_transparent_der_signature: parse");
-        let signer = PcztSigner::new(pczt).expect("valid_transparent_der_signature: Signer::new");
+        let signer = pczt_signer(pczt).expect("valid_transparent_der_signature: Signer::new");
         let sighash = signer
             .transparent_sighash(index)
             .expect("valid_transparent_der_signature: transparent_sighash");
@@ -1430,7 +1444,7 @@ mod tests {
             .collect();
 
         let mut signer =
-            PcztSigner::new(pczt).expect("sign_unsigned_ironwood_actions: Signer::new");
+            pczt_signer(pczt).expect("sign_unsigned_ironwood_actions: Signer::new");
         for idx in &unsigned_indices {
             signer
                 .sign_ironwood(UnwrapErr(SysRng), *idx, ask)
@@ -1715,7 +1729,7 @@ mod tests {
             "fixture transparent-input count must match the golden PCZT"
         );
 
-        let signer = PcztSigner::new(pczt).expect("Signer::new on golden PCZT");
+        let signer = pczt_signer(pczt).expect("Signer::new on golden PCZT");
 
         for (index, (sig_hex, pubkey_hex)) in transparent_inputs.iter().enumerate() {
             let raw = hex::decode(sig_hex)

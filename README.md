@@ -214,9 +214,9 @@ What that support is tested against is worth knowing, since the pool is young. W
 
 ## NU8
 
-NU8 brings the consensus branch id of ZIP 280 and makes v7 (ZIP 248) transactions valid alongside v5 and v6. The crates it rests on are pre-releases, taken from one revision through `[patch.crates-io]`, and that revision schedules NU8 on testnet only.
+NU8 brings the consensus branch id of ZIP 280 and makes v7 (ZIP 248) transactions valid alongside v5 and v6. The crates it rests on are stable releases that schedule NU8 on both networks: mainnet at height 3,685,000 and testnet at 4,726,000.
 
-Scanning reads v7 transactions like the others, so funds a sender pays with v7 are found without a rescan, and their fee is the one the transaction commits to. The builders never emit v7: `buildTransaction` keeps V5 and `buildIronwoodTransaction` keeps V6, both still valid under NU8. Until the mainnet height ships in a release, a wallet passes it as `nu8ActivationHeight` to either builder; see [`docs/ffi-node.md`](docs/ffi-node.md#an-nu8-activation-height-the-package-does-not-carry).
+Scanning reads v7 transactions like the others, so funds a sender pays with v7 are found without a rescan, and their fee is the one the transaction commits to. The builders never emit v7: `buildTransaction` keeps V5 and `buildIronwoodTransaction` keeps V6, both still valid under NU8. A wallet that must follow another height passes it as `nu8ActivationHeight` to either builder; see [`docs/ffi-node.md`](docs/ffi-node.md#replacing-the-nu8-activation-height).
 
 ## Documentation
 
