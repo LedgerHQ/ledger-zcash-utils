@@ -1513,7 +1513,7 @@ mod tests {
     /// fee it commits to.
     fn alice_v7_transaction(out_value: u64) -> (Vec<u8>, BlockHeight, u64) {
         use pczt::roles::{
-            creator::Creator, io_finalizer::IoFinalizer, prover::Prover, signer::Signer,
+            creator::Creator, io_finalizer::IoFinalizer, prover::Prover,
             spend_finalizer::SpendFinalizer, tx_extractor::TransactionExtractor,
         };
         use rand::rngs::SysRng;
@@ -1595,10 +1595,11 @@ mod tests {
             .finalize_io(UnwrapErr(SysRng))
             .unwrap();
         let pczt = Prover::new(pczt)
+            .unwrap()
             .create_ironwood_proof(UnwrapErr(SysRng), crate::craft::ironwood_proving_key())
             .unwrap()
             .finish();
-        let mut signer = Signer::new(pczt).unwrap();
+        let mut signer = crate::finalize::pczt_signer(pczt).unwrap();
         signer.sign_transparent(0, &t_sk).unwrap();
         let pczt = SpendFinalizer::new(signer.finish())
             .finalize_spends()

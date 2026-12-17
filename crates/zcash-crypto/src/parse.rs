@@ -228,6 +228,7 @@ pub fn parse_pczt(bytes: &[u8]) -> Result<ParsedPczt, Error> {
     // The Verifier role parses the protocol-specific bundles into their fully
     // typed forms and lends them read-only inside a closure.
     let verifier = Verifier::new(pczt)
+        .map_err(|e| Error::Parse(format!("PCZT Verifier: {e:?}")))?
         .with_transparent::<String, _>(|bundle| {
             for input in bundle.inputs() {
                 transparent_inputs
@@ -427,7 +428,10 @@ fn convert_orchard_bundle(
             format!("bundle flags not representable for bundle version {bundle_version:?}")
         })?,
         value_balance,
-        anchor: bundle.anchor().to_bytes(),
+        anchor: bundle
+            .anchor()
+            .ok_or("bundle anchor is deferred to proving time; expected it set by the Creator")?
+            .to_bytes(),
     }))
 }
 

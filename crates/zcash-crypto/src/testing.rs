@@ -16,7 +16,7 @@ use bitcoin::secp256k1::Secp256k1;
 use bitcoin::NetworkKind;
 use orchard::keys::{SpendAuthorizingKey, SpendingKey};
 use pczt::{
-    roles::{signer::Signer as PcztSigner, updater::Updater},
+    roles::updater::Updater,
     Pczt,
 };
 use rand::rngs::SysRng;
@@ -132,7 +132,7 @@ pub fn sign_pczt_orchard_actions(
         .collect();
 
     let mut signer =
-        PcztSigner::new(pczt).map_err(|e| Error::Finalize(format!("Signer::new: {e:?}")))?;
+        crate::finalize::pczt_signer(pczt).map_err(|e| Error::Finalize(format!("Signer::new: {e:?}")))?;
     for idx in &unsigned_indices {
         signer
             .sign_orchard(UnwrapErr(SysRng), *idx, ask)
@@ -188,7 +188,7 @@ pub fn sign_pczt_ironwood_actions(
         .collect();
 
     let mut signer =
-        PcztSigner::new(pczt).map_err(|e| Error::Finalize(format!("Signer::new: {e:?}")))?;
+        crate::finalize::pczt_signer(pczt).map_err(|e| Error::Finalize(format!("Signer::new: {e:?}")))?;
     for idx in &unsigned_indices {
         signer
             .sign_ironwood(UnwrapErr(SysRng), *idx, ask)
@@ -296,6 +296,7 @@ pub fn sign_pczt_transparent_inputs(
     let mut paths: Vec<DerivationPath> = Vec::with_capacity(n_inputs);
     let mut path_error: Option<Error> = None;
     let pczt = Updater::new(pczt)
+        .map_err(|e| Error::Finalize(format!("PCZT Updater: {e:?}")))?
         .update_transparent_with(|updater| {
             for input in updater.bundle().inputs() {
                 match transparent_input_bip32_path(input) {
@@ -325,7 +326,7 @@ pub fn sign_pczt_transparent_inputs(
         .collect::<Result<_, _>>()?;
 
     let signer =
-        PcztSigner::new(pczt).map_err(|e| Error::Finalize(format!("Signer::new: {e:?}")))?;
+        crate::finalize::pczt_signer(pczt).map_err(|e| Error::Finalize(format!("Signer::new: {e:?}")))?;
 
     secret_keys
         .iter()
@@ -358,7 +359,6 @@ mod tests {
     };
     use shardtree::{store::memory::MemoryShardStore, ShardTree};
     use zcash_protocol::consensus::BranchId;
-    use zcash_protocol::local_consensus::LocalNetwork;
 
     // ── helpers ──────────────────────────────────────────────────────────────
 
@@ -1067,7 +1067,7 @@ mod tests {
         // `finalize_transaction` happens to accept it.
         let expected_pubkey = secp256k1::PublicKey::from_secret_key(&t_sk);
         let pczt_for_sighash = Pczt::parse(&pczt_bytes).unwrap();
-        let signer_for_sighash = PcztSigner::new(pczt_for_sighash).unwrap();
+        let signer_for_sighash = crate::finalize::pczt_signer(pczt_for_sighash).unwrap();
         let sighash = signer_for_sighash.transparent_sighash(0).unwrap();
         let der_sig = secp256k1::ecdsa::Signature::from_der(&transparent_signatures[0])
             .expect("produced signature must be valid DER");
@@ -1121,10 +1121,14 @@ mod tests {
 
     /// Regtest with every upgrade through NU7 active from height 2.
     fn nu7_network() -> AnyZcashNetwork {
-        AnyZcashNetwork::Local(LocalNetwork {
-            nu7: Some(zcash_protocol::consensus::BlockHeight::from_u32(2)),
-            ..ZCASH_REGTEST
-        })
+        AnyZcashNetwork::Local(
+            ZCASH_REGTEST
+                .activating_through(
+                    zcash_protocol::consensus::NetworkUpgrade::Nu7,
+                    zcash_protocol::consensus::BlockHeight::from_u32(2),
+                )
+                .expect("NU7 follows NU6.3"),
+        )
     }
 
     /// The consensus branch id a PCZT commits to.
@@ -1236,7 +1240,7 @@ mod tests {
         let expected_pubkey = secp256k1::PublicKey::from_secret_key(&t_sk);
 
         let pczt = Pczt::parse(&pczt_bytes).unwrap();
-        let signer = PcztSigner::new(pczt).unwrap();
+        let signer = crate::finalize::pczt_signer(pczt).unwrap();
         let sighash = signer.transparent_sighash(0).unwrap();
         let msg = Message::from_digest(sighash);
 
