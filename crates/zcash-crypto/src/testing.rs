@@ -16,7 +16,7 @@ use bitcoin::secp256k1::Secp256k1;
 use bitcoin::NetworkKind;
 use orchard::keys::{SpendAuthorizingKey, SpendingKey};
 use pczt::{
-    roles::{signer::Signer as PcztSigner, updater::Updater},
+    roles::updater::Updater,
     Pczt,
 };
 use rand::rngs::SysRng;
@@ -117,6 +117,17 @@ pub fn sign_pczt_orchard_actions(
     pczt_bytes: &[u8],
     ask: &SpendAuthorizingKey,
 ) -> Result<Vec<[u8; 64]>, Error> {
+    sign_pczt_orchard_actions_on(pczt_bytes, ask, None)
+}
+
+/// [`sign_pczt_orchard_actions`] with the Signer built for `network`, which a
+/// regtest PCZT recording a regtest unified address needs (see
+/// `finalize::pczt_signer`).
+pub(crate) fn sign_pczt_orchard_actions_on(
+    pczt_bytes: &[u8],
+    ask: &SpendAuthorizingKey,
+    network: Option<zcash_protocol::consensus::NetworkType>,
+) -> Result<Vec<[u8; 64]>, Error> {
     let pczt = Pczt::parse(pczt_bytes)
         .map_err(|e| Error::Finalize(format!("PCZT parse failed: {e:?}")))?;
 
@@ -131,8 +142,8 @@ pub fn sign_pczt_orchard_actions(
         .map(|(i, _)| i)
         .collect();
 
-    let mut signer =
-        PcztSigner::new(pczt).map_err(|e| Error::Finalize(format!("Signer::new: {e:?}")))?;
+    let mut signer = crate::finalize::pczt_signer(pczt, network)
+        .map_err(|e| Error::Finalize(format!("Signer::new: {e:?}")))?;
     for idx in &unsigned_indices {
         signer
             .sign_orchard(UnwrapErr(SysRng), *idx, ask)
@@ -187,8 +198,8 @@ pub fn sign_pczt_ironwood_actions(
         .map(|(i, _)| i)
         .collect();
 
-    let mut signer =
-        PcztSigner::new(pczt).map_err(|e| Error::Finalize(format!("Signer::new: {e:?}")))?;
+    let mut signer = crate::finalize::pczt_signer(pczt, None)
+        .map_err(|e| Error::Finalize(format!("Signer::new: {e:?}")))?;
     for idx in &unsigned_indices {
         signer
             .sign_ironwood(UnwrapErr(SysRng), *idx, ask)
@@ -270,6 +281,17 @@ pub fn sign_pczt_transparent_inputs(
     seed: &[u8],
     network: ZcashNetwork,
 ) -> Result<Vec<Vec<u8>>, Error> {
+    sign_pczt_transparent_inputs_on(pczt_bytes, seed, network, None)
+}
+
+/// [`sign_pczt_transparent_inputs`] with the Signer built for `signer_network`
+/// (see [`sign_pczt_orchard_actions_on`]).
+pub(crate) fn sign_pczt_transparent_inputs_on(
+    pczt_bytes: &[u8],
+    seed: &[u8],
+    network: ZcashNetwork,
+    signer_network: Option<zcash_protocol::consensus::NetworkType>,
+) -> Result<Vec<Vec<u8>>, Error> {
     let pczt = Pczt::parse(pczt_bytes)
         .map_err(|e| Error::Finalize(format!("PCZT parse failed: {e:?}")))?;
 
@@ -296,6 +318,7 @@ pub fn sign_pczt_transparent_inputs(
     let mut paths: Vec<DerivationPath> = Vec::with_capacity(n_inputs);
     let mut path_error: Option<Error> = None;
     let pczt = Updater::new(pczt)
+        .map_err(|e| Error::Finalize(format!("PCZT Updater: {e:?}")))?
         .update_transparent_with(|updater| {
             for input in updater.bundle().inputs() {
                 match transparent_input_bip32_path(input) {
@@ -324,8 +347,8 @@ pub fn sign_pczt_transparent_inputs(
         })
         .collect::<Result<_, _>>()?;
 
-    let signer =
-        PcztSigner::new(pczt).map_err(|e| Error::Finalize(format!("Signer::new: {e:?}")))?;
+    let signer = crate::finalize::pczt_signer(pczt, signer_network)
+        .map_err(|e| Error::Finalize(format!("Signer::new: {e:?}")))?;
 
     secret_keys
         .iter()
@@ -357,8 +380,7 @@ mod tests {
         value::NoteValue,
     };
     use shardtree::{store::memory::MemoryShardStore, ShardTree};
-    use zcash_protocol::consensus::BranchId;
-    use zcash_protocol::local_consensus::LocalNetwork;
+    use zcash_protocol::consensus::{BranchId, NetworkType};
 
     // ── helpers ──────────────────────────────────────────────────────────────
 
@@ -632,17 +654,19 @@ mod tests {
             address_index,
             Destination::Orchard(recipient),
             10_000,
+            None,
         )
     }
 
     /// [`build_mixed_pczt`] on a given network and target height, paying
-    /// `out_value` to `destination`.
+    /// `out_value` to `destination`, recorded with `user_address` when given.
     fn build_mixed_pczt_on(
         network: AnyZcashNetwork,
         target_height: u32,
         address_index: u32,
         destination: Destination,
         out_value: u64,
+        user_address: Option<String>,
     ) -> (Vec<u8>, secp256k1::SecretKey) {
         let secp = Secp256k1::new();
         let seed = Mnemonic::parse(TEST_MNEMONIC).unwrap().to_seed("");
@@ -718,7 +742,7 @@ mod tests {
                 destination,
                 value: out_value,
                 memo: None,
-                user_address: None,
+                user_address,
             }],
         };
 
@@ -914,6 +938,7 @@ mod tests {
         );
 
         let out = finalize_transaction(FinalizeInputs {
+            network: None,
             pczt_bytes,
             orchard_signatures,
             ironwood_signatures: vec![],
@@ -948,6 +973,7 @@ mod tests {
 
         for sigs in [sigs_a, sigs_b] {
             let out = finalize_transaction(FinalizeInputs {
+                network: None,
                 pczt_bytes: pczt_bytes.clone(),
                 orchard_signatures: sigs,
                 ironwood_signatures: vec![],
@@ -994,6 +1020,7 @@ mod tests {
         );
 
         let out = finalize_transaction(FinalizeInputs {
+            network: None,
             pczt_bytes,
             orchard_signatures: vec![],
             ironwood_signatures,
@@ -1067,7 +1094,7 @@ mod tests {
         // `finalize_transaction` happens to accept it.
         let expected_pubkey = secp256k1::PublicKey::from_secret_key(&t_sk);
         let pczt_for_sighash = Pczt::parse(&pczt_bytes).unwrap();
-        let signer_for_sighash = PcztSigner::new(pczt_for_sighash).unwrap();
+        let signer_for_sighash = crate::finalize::pczt_signer(pczt_for_sighash, None).unwrap();
         let sighash = signer_for_sighash.transparent_sighash(0).unwrap();
         let der_sig = secp256k1::ecdsa::Signature::from_der(&transparent_signatures[0])
             .expect("produced signature must be valid DER");
@@ -1076,6 +1103,7 @@ mod tests {
         );
 
         let out = finalize_transaction(FinalizeInputs {
+            network: None,
             pczt_bytes,
             orchard_signatures: vec![],
             ironwood_signatures,
@@ -1121,10 +1149,14 @@ mod tests {
 
     /// Regtest with every upgrade through NU7 active from height 2.
     fn nu7_network() -> AnyZcashNetwork {
-        AnyZcashNetwork::Local(LocalNetwork {
-            nu7: Some(zcash_protocol::consensus::BlockHeight::from_u32(2)),
-            ..ZCASH_REGTEST
-        })
+        AnyZcashNetwork::Local(
+            ZCASH_REGTEST
+                .activating_through(
+                    zcash_protocol::consensus::NetworkUpgrade::Nu7,
+                    zcash_protocol::consensus::BlockHeight::from_u32(2),
+                )
+                .expect("NU7 follows NU6.3"),
+        )
     }
 
     /// The consensus branch id a PCZT commits to.
@@ -1152,6 +1184,7 @@ mod tests {
             2,
             Destination::Transparent(t_recv),
             20_000,
+            None,
         );
         assert_eq!(pczt_branch_id(&pczt_bytes), u32::from(BranchId::Nu7));
 
@@ -1163,6 +1196,7 @@ mod tests {
                 .expect("signing the transparent input must succeed past NU7");
 
         let out = finalize_transaction(FinalizeInputs {
+            network: None,
             pczt_bytes,
             orchard_signatures,
             ironwood_signatures: vec![],
@@ -1191,6 +1225,7 @@ mod tests {
                 .expect("signing the transparent input must succeed past NU7");
 
         let out = finalize_transaction(FinalizeInputs {
+            network: None,
             pczt_bytes,
             orchard_signatures: vec![],
             ironwood_signatures,
@@ -1204,6 +1239,110 @@ mod tests {
         assert_eq!(*tx.txid().as_ref(), out.txid);
         assert!(tx.ironwood_bundle().is_some());
         assert!(tx.transparent_bundle().is_some());
+    }
+
+    // ── Finalization network ───────────────────────────────────────────────────
+
+    /// A unified address holding a P2PKH receiver for `hash`, encoded for `network`.
+    fn p2pkh_unified_address(hash: [u8; 20], network: NetworkType) -> String {
+        use zcash_address::unified::{Encoding, Receiver, Uitem};
+        zcash_address::unified::Address::try_from_items(
+            zcash_address::unified::Revision::R0,
+            vec![
+                Uitem::Data(Receiver::P2pkh(hash)),
+                Uitem::Data(Receiver::Sapling([0x55; 43])),
+            ],
+        )
+        .expect("valid unified address")
+        .encode(&network)
+    }
+
+    /// A regtest build paying a transparent receiver through a regtest unified
+    /// address, which the craft step records as the output's `user_address`.
+    fn regtest_pczt_with_user_address() -> Vec<u8> {
+        let hash = [0x11u8; 20];
+        let (pczt_bytes, _t_sk) = build_mixed_pczt_on(
+            nu7_network(),
+            3,
+            2,
+            Destination::Transparent(
+                zcash_transparent::address::TransparentAddress::PublicKeyHash(hash),
+            ),
+            20_000,
+            Some(p2pkh_unified_address(hash, NetworkType::Regtest)),
+        );
+        pczt_bytes
+    }
+
+    /// Signs `pczt_bytes` as the device would, then finalizes it for `network`.
+    /// The signatures do not cover the recorded user addresses, so they are made
+    /// with a Signer that accepts them, whatever `network` finalization then uses.
+    fn finalize_on(
+        pczt_bytes: Vec<u8>,
+        signing_network: NetworkType,
+        network: Option<NetworkType>,
+    ) -> Result<(), Error> {
+        let orchard_signatures =
+            sign_pczt_orchard_actions_on(&pczt_bytes, &make_ask(), Some(signing_network))?;
+        let seed = Mnemonic::parse(TEST_MNEMONIC).unwrap().to_seed("");
+        let transparent_signatures = sign_pczt_transparent_inputs_on(
+            &pczt_bytes,
+            &seed,
+            ZcashNetwork::Mainnet,
+            Some(signing_network),
+        )?;
+        finalize_transaction(FinalizeInputs {
+            pczt_bytes,
+            orchard_signatures,
+            ironwood_signatures: vec![],
+            transparent_signatures,
+            network,
+        })
+        .map(|_| ())
+    }
+
+    #[test]
+    fn regtest_user_address_finalizes_on_the_regtest_network() {
+        finalize_on(
+            regtest_pczt_with_user_address(),
+            NetworkType::Regtest,
+            Some(NetworkType::Regtest),
+        )
+        .expect("a regtest unified user address is an address of regtest");
+    }
+
+    /// Regtest shares the testnet coin type, so without the caller's network the
+    /// PCZT resolves to testnet, and ZIP 374 refuses a regtest unified address there.
+    #[test]
+    fn regtest_user_address_is_refused_without_the_network() {
+        let err = finalize_on(regtest_pczt_with_user_address(), NetworkType::Regtest, None)
+            .expect_err("a regtest unified address is not a testnet address");
+        assert!(
+            err.to_string().contains("UserAddress"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn mainnet_pczt_is_refused_on_another_network() {
+        for network in [NetworkType::Test, NetworkType::Regtest] {
+            let err = finalize_on(build_orchard_pczt(), NetworkType::Main, Some(network))
+                .expect_err("a mainnet PCZT must not finalize for another network");
+            assert!(
+                err.to_string().contains("WrongNetwork"),
+                "unexpected error: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn mainnet_pczt_finalizes_on_mainnet() {
+        finalize_on(
+            build_orchard_pczt(),
+            NetworkType::Main,
+            Some(NetworkType::Main),
+        )
+        .expect("a mainnet PCZT finalizes for mainnet");
     }
 
     // ── sign_pczt_transparent_inputs ───────────────────────────────────────────
@@ -1236,7 +1375,7 @@ mod tests {
         let expected_pubkey = secp256k1::PublicKey::from_secret_key(&t_sk);
 
         let pczt = Pczt::parse(&pczt_bytes).unwrap();
-        let signer = PcztSigner::new(pczt).unwrap();
+        let signer = crate::finalize::pczt_signer(pczt, None).unwrap();
         let sighash = signer.transparent_sighash(0).unwrap();
         let msg = Message::from_digest(sighash);
 

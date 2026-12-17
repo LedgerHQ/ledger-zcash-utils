@@ -406,7 +406,7 @@ pub struct BuildTransactionParams {
     /// any other network.
     pub regtest_activation_heights: Option<RegtestActivationHeightsJs>,
     /// NU8 activation height on `"mainnet"` or `"testnet"`, in place of the
-    /// height this package carries for that network, if any: from that height,
+    /// height the bundled consensus parameters give that network: from that height,
     /// the transaction is built under the NU8 consensus branch id, and before
     /// it, its expiry stays below it. Must be above the network's NU7 activation
     /// height. Refused with `"regtest"`, whose schedule sets NU8 through
@@ -604,7 +604,7 @@ pub struct BuildIronwoodTransactionParams {
     /// any other network.
     pub regtest_activation_heights: Option<RegtestActivationHeightsJs>,
     /// NU8 activation height on `"mainnet"` or `"testnet"`, in place of the
-    /// height this package carries for that network, if any: from that height,
+    /// height the bundled consensus parameters give that network: from that height,
     /// the transaction is built under the NU8 consensus branch id, and before
     /// it, its expiry stays below it. Must be above the network's NU7 activation
     /// height. Refused with `"regtest"`, whose schedule sets NU8 through
@@ -765,6 +765,14 @@ pub struct FinalizeTransactionParams {
     pub ironwood_signatures: Option<Vec<String>>,
     /// One DER-hex secp256k1 signature per transparent input (empty for pure shielded).
     pub transparent_signatures: Vec<String>,
+    /// `"mainnet"`, `"testnet"` or `"regtest"`: the network the transaction was built
+    /// for, as passed to `buildTransaction` or `buildIronwoodTransaction`. When given,
+    /// a PCZT built for another network is refused, and each output's recorded user
+    /// address is checked as an address of this network. Required for a regtest build
+    /// that pays a unified address: without it the network is read from the PCZT's
+    /// coin type, which cannot tell regtest from testnet, and the regtest address is
+    /// refused.
+    pub network: Option<String>,
 }
 
 /// Result of a successful `finalizeTransaction` call.
@@ -839,6 +847,9 @@ pub async fn finalize_transaction(
         })
         .collect::<napi::Result<_>>()?;
 
+    let network = zcash_crypto::finalize::parse_finalize_network(params.network.as_deref())
+        .map_err(|e| napi::Error::from_reason(format!("network: {e}")))?;
+
     // Run the CPU-bound finalization in a blocking thread so the tokio executor
     // is not starved during proof verification (VerifyingKey build ~2-5 s first
     // call; cached thereafter via the OnceLock in finalize.rs).
@@ -848,6 +859,7 @@ pub async fn finalize_transaction(
             orchard_signatures,
             ironwood_signatures,
             transparent_signatures,
+            network,
         })
     })
     .await
@@ -1840,6 +1852,7 @@ mod tests {
             // Omitted entirely — the V5/transparent-only caller shape.
             ironwood_signatures: None,
             transparent_signatures: vec![],
+            network: None,
         };
         let err = finalize_transaction(params).await.unwrap_err();
         assert!(
@@ -1856,6 +1869,7 @@ mod tests {
             orchard_signatures: vec![],
             ironwood_signatures: Some(vec![]),
             transparent_signatures: vec![],
+            network: None,
         };
         let err = finalize_transaction(params).await.unwrap_err();
         assert!(

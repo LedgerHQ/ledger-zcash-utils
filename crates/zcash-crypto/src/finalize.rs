@@ -16,7 +16,8 @@
 //!      step recorded). `append_transparent_signature` and `SpendFinalizer` need
 //!      that pubkey to verify the device signature and rebuild the `script_sig`;
 //!      the builder leaves the map empty and the device never supplies it.
-//!   3. `Signer::new(pczt)`; for each unsigned action i, in order, apply the
+//!   3. `Signer::new(pczt, network)`, with the caller's network or else the one
+//!      the PCZT's coin type names; for each unsigned action i, in order, apply the
 //!      i-th device `spendAuthSig` via `apply_orchard_signature(i, sig)`
 //!      (verifies against the action's `rk`, fails closed on a bad signature).
 //!   4. For each transparent input i, `append_transparent_signature(i, der_sig)`.
@@ -42,7 +43,7 @@ use pczt::{
     },
     Pczt,
 };
-use zcash_protocol::consensus::BranchId;
+use zcash_protocol::consensus::{BranchId, NetworkConstants, NetworkType, Parameters};
 
 use crate::circuit::orchard_circuit_version_for;
 use crate::error::Error;
@@ -62,6 +63,12 @@ pub struct FinalizeInputs {
     /// One DER-encoded secp256k1 signature per transparent input, in input order.
     /// Empty for pure-shielded transactions.
     pub transparent_signatures: Vec<Vec<u8>>,
+    /// The network the caller built the transaction for. When set, finalization
+    /// refuses a PCZT whose coin type belongs to another network, and checks each
+    /// output's `user_address` (ZIP 374) as an address of this network, which is the
+    /// only way to accept a regtest unified address. When `None`, the network is
+    /// read from the PCZT's coin type, which cannot tell regtest from testnet.
+    pub network: Option<NetworkType>,
 }
 
 /// Output of [`finalize_transaction`].
@@ -106,6 +113,42 @@ pub(crate) fn verifying_key_for(consensus_branch_id: u32) -> &'static VerifyingK
     match circuit_version {
         Some(OrchardCircuitVersion::PostNu6_3) => post_nu6_3_verifying_key(),
         _ => verifying_key(),
+    }
+}
+
+/// The PCZT Signer role for `network`, or, when `None`, for the network the PCZT
+/// itself names through its coin type.
+///
+/// The Signer refuses a PCZT whose coin type is not the coin type of its network, and
+/// checks each `user_address` as an address of that network. Regtest shares the testnet
+/// coin type, so a PCZT alone resolves to testnet: a regtest caller must name its network
+/// for a regtest unified address to pass that check.
+pub(crate) fn pczt_signer(
+    pczt: Pczt,
+    network: Option<NetworkType>,
+) -> Result<Signer, pczt::roles::signer::Error> {
+    let network = network.unwrap_or_else(|| network_of_coin_type(*pczt.global().coin_type()));
+    Signer::new(pczt, network)
+}
+
+/// Parses the network a finalization caller passes, if any: `"mainnet"`, `"testnet"` or
+/// `"regtest"`, the names the build accepts. `None` stays `None`, so the Signer then
+/// reads the network from the PCZT's coin type.
+///
+/// # Errors
+///
+/// Returns [`Error::Derivation`] if a name is given and is not one of these.
+pub fn parse_finalize_network(name: Option<&str>) -> Result<Option<NetworkType>, Error> {
+    name.map(|name| Ok(crate::network::parse_any_network(Some(name))?.network_type()))
+        .transpose()
+}
+
+/// The network a coin type names: mainnet for its own coin type, testnet for any other.
+fn network_of_coin_type(coin_type: u32) -> NetworkType {
+    if coin_type == NetworkType::Main.coin_type() {
+        NetworkType::Main
+    } else {
+        NetworkType::Test
     }
 }
 
@@ -188,8 +231,8 @@ pub fn finalize_transaction(inputs: FinalizeInputs) -> Result<FinalizeOutput, Er
     //    (orchard-0.15.5/src/pczt/signer.rs:47, returning
     //    `SignerError::InvalidExternalSignature` on mismatch), so a mis-ordered or
     //    wrong signature fails closed rather than producing an invalid transaction.
-    let mut signer =
-        Signer::new(pczt).map_err(|e| Error::Finalize(format!("Signer::new: {e:?}")))?;
+    let mut signer = pczt_signer(pczt, inputs.network)
+        .map_err(|e| Error::Finalize(format!("Signer::new: {e:?}")))?;
     for (action_idx, sig_bytes) in unsigned.iter().zip(inputs.orchard_signatures.iter()) {
         let sig = redpallas::Signature::<redpallas::SpendAuth>::from(*sig_bytes);
         signer
@@ -301,6 +344,7 @@ fn stamp_transparent_hash160_preimages(pczt: Pczt) -> Result<Pczt, Error> {
     let mut precondition_error: Option<Error> = None;
 
     let updated = Updater::new(pczt)
+        .map_err(|e| Error::Finalize(format!("PCZT Updater: {e:?}")))?
         .update_transparent_with(|mut updater| {
             // Collect each input's candidate pubkeys (its `bip32_derivation` keys)
             // before mutating, to avoid overlapping immutable/mutable borrows of
@@ -494,11 +538,132 @@ mod tests {
         tree::MerkleHashOrchard,
         value::NoteValue,
     };
-    use pczt::roles::signer::Signer as PcztSigner;
     use shardtree::{store::memory::MemoryShardStore, ShardTree};
     use zcash_primitives::transaction::Transaction;
     use zcash_protocol::consensus::BranchId;
     use zip32::AccountId;
+
+    // ── network ──────────────────────────────────────────────────────────────────
+
+    #[test]
+    fn coin_type_names_mainnet_or_else_testnet() {
+        assert_eq!(network_of_coin_type(133), NetworkType::Main);
+        assert_eq!(network_of_coin_type(1), NetworkType::Test);
+        assert_eq!(
+            network_of_coin_type(NetworkType::Regtest.coin_type()),
+            NetworkType::Test,
+            "regtest shares the testnet coin type"
+        );
+    }
+
+    #[test]
+    fn finalize_network_names_parse_to_their_network_type() {
+        assert_eq!(
+            parse_finalize_network(Some("mainnet")).unwrap(),
+            Some(NetworkType::Main)
+        );
+        assert_eq!(
+            parse_finalize_network(Some("testnet")).unwrap(),
+            Some(NetworkType::Test)
+        );
+        assert_eq!(
+            parse_finalize_network(Some("regtest")).unwrap(),
+            Some(NetworkType::Regtest)
+        );
+    }
+
+    #[test]
+    fn finalize_without_a_network_name_leaves_the_network_unset() {
+        assert_eq!(parse_finalize_network(None).unwrap(), None);
+    }
+
+    #[test]
+    fn finalize_network_refuses_an_unknown_name() {
+        let err = parse_finalize_network(Some("signet"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("unknown network \"signet\""), "{err}");
+    }
+
+    #[test]
+    fn signer_without_a_network_follows_the_pczt_coin_type() {
+        let pczt = Pczt::parse(&build_orchard_pczt()).unwrap();
+        assert!(pczt_signer(pczt.clone(), None).is_ok());
+        assert!(pczt_signer(pczt.clone(), Some(NetworkType::Main)).is_ok());
+        assert!(matches!(
+            pczt_signer(pczt, Some(NetworkType::Test)),
+            Err(pczt::roles::signer::Error::WrongNetwork { coin_type: 133, .. })
+        ));
+    }
+
+    /// The builder's output has the layout of the `pczt` 0.10 bytes the device was checked
+    /// against: `tests/pczt_wire_format.rs` holds those bytes, built by the same helpers.
+    /// The values differ from one build to the next (randomness, proofs), but in each
+    /// scenario the random fields have a fixed size, except the witness position of the
+    /// dummy spend, a random `u32` whose varint takes 1 to 5 bytes. With that position's
+    /// varint left out, the encoding version and the length must match: a field added,
+    /// dropped or encoded differently changes the length.
+    #[test]
+    fn built_pczts_keep_the_pre_bump_layout() {
+        let cases: [(&str, Vec<u8>, &str, u32); 4] = [
+            (
+                "v5 orchard",
+                build_orchard_pczt(),
+                include_str!("../tests/fixtures/pczt_v5_orchard.hex"),
+                1,
+            ),
+            (
+                "v5 mixed",
+                build_mixed_pczt().0,
+                include_str!("../tests/fixtures/pczt_v5_mixed.hex"),
+                1,
+            ),
+            (
+                "v6 ironwood",
+                build_ironwood_pczt(),
+                include_str!("../tests/fixtures/pczt_v6_ironwood.hex"),
+                2,
+            ),
+            (
+                "v6 mixed",
+                build_mixed_ironwood_pczt().0,
+                include_str!("../tests/fixtures/pczt_v6_mixed.hex"),
+                2,
+            ),
+        ];
+        for (name, built, fixture, version) in cases {
+            let fixture = hex::decode(fixture.trim()).unwrap();
+            assert_eq!(&built[..4], b"PCZT", "{name}: magic");
+            assert_eq!(
+                u32::from_le_bytes(built[4..8].try_into().unwrap()),
+                version,
+                "{name}: encoding version"
+            );
+            assert_eq!(
+                layout_len(&built),
+                layout_len(&fixture),
+                "{name}: serialized length, witness positions aside"
+            );
+        }
+    }
+
+    /// The serialized length of a PCZT, less the varint bytes of each spend's witness
+    /// position, which the dummy spend draws at random.
+    fn layout_len(bytes: &[u8]) -> usize {
+        let pczt = Pczt::parse(bytes).unwrap();
+        let positions: usize = [pczt.orchard(), pczt.ironwood()]
+            .into_iter()
+            .flat_map(|bundle| bundle.actions())
+            .filter_map(|action| action.spend().witness().as_ref())
+            .map(|(position, _)| varint_len(*position))
+            .sum();
+        bytes.len() - positions
+    }
+
+    /// Bytes of a `u32` in postcard's varint encoding: 7 bits per byte.
+    fn varint_len(value: u32) -> usize {
+        (32 - value.leading_zeros() as usize).max(1).div_ceil(7)
+    }
 
     // ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -620,7 +785,7 @@ mod tests {
             .map(|(i, _)| i)
             .collect();
 
-        let mut signer = PcztSigner::new(pczt).expect("sign_unsigned_actions: Signer::new");
+        let mut signer = pczt_signer(pczt, None).expect("sign_unsigned_actions: Signer::new");
         for idx in &unsigned_indices {
             signer
                 .sign_orchard(UnwrapErr(SysRng), *idx, ask)
@@ -771,7 +936,7 @@ mod tests {
         use secp256k1::Message;
 
         let pczt = Pczt::parse(pczt_bytes).expect("valid_transparent_der_signature: parse");
-        let signer = PcztSigner::new(pczt).expect("valid_transparent_der_signature: Signer::new");
+        let signer = pczt_signer(pczt, None).expect("valid_transparent_der_signature: Signer::new");
         let sighash = signer
             .transparent_sighash(index)
             .expect("valid_transparent_der_signature: transparent_sighash");
@@ -791,6 +956,7 @@ mod tests {
         let orchard_signatures = sign_unsigned_actions(&pczt_bytes, &ask);
 
         let out = finalize_transaction(FinalizeInputs {
+            network: None,
             pczt_bytes,
             orchard_signatures,
             ironwood_signatures: vec![],
@@ -847,6 +1013,7 @@ mod tests {
         let transparent_sig = valid_transparent_der_signature(&pczt_bytes, 0, &t_sk);
 
         let out = finalize_transaction(FinalizeInputs {
+            network: None,
             pczt_bytes,
             orchard_signatures,
             ironwood_signatures: vec![],
@@ -897,6 +1064,7 @@ mod tests {
 
         // Valid signature: must succeed.
         let result = finalize_transaction(FinalizeInputs {
+            network: None,
             pczt_bytes: pczt_bytes.clone(),
             orchard_signatures: valid_sigs,
             ironwood_signatures: vec![],
@@ -921,6 +1089,7 @@ mod tests {
             vec![[0u8; 64]; n]
         };
         let err = finalize_transaction(FinalizeInputs {
+            network: None,
             pczt_bytes: pczt_bytes.clone(),
             orchard_signatures: bad_sigs,
             ironwood_signatures: vec![],
@@ -943,6 +1112,7 @@ mod tests {
         let sigs = sign_unsigned_actions(&pczt_bytes, &ask);
 
         let out = finalize_transaction(FinalizeInputs {
+            network: None,
             pczt_bytes,
             orchard_signatures: sigs,
             ironwood_signatures: vec![],
@@ -966,6 +1136,7 @@ mod tests {
         let pczt_bytes = build_orchard_pczt();
         // Pass zero signatures when ≥1 real spend exists.
         let err = finalize_transaction(FinalizeInputs {
+            network: None,
             pczt_bytes,
             orchard_signatures: vec![],
             ironwood_signatures: vec![],
@@ -988,6 +1159,7 @@ mod tests {
         let sigs = sign_unsigned_actions(&pczt_bytes, &ask);
         // Pass one spurious transparent sig on a pure-Orchard PCZT.
         let err = finalize_transaction(FinalizeInputs {
+            network: None,
             pczt_bytes,
             orchard_signatures: sigs,
             ironwood_signatures: vec![],
@@ -1007,6 +1179,7 @@ mod tests {
     fn malformed_pczt_returns_finalize_error_no_panic() {
         let junk = b"not a pczt at all".to_vec();
         let err = finalize_transaction(FinalizeInputs {
+            network: None,
             pczt_bytes: junk,
             orchard_signatures: vec![],
             ironwood_signatures: vec![],
@@ -1036,6 +1209,7 @@ mod tests {
         let t0 = std::time::Instant::now();
         let sigs1 = sign_unsigned_actions(&pczt_bytes, &ask);
         finalize_transaction(FinalizeInputs {
+            network: None,
             pczt_bytes: pczt_bytes.clone(),
             orchard_signatures: sigs1,
             ironwood_signatures: vec![],
@@ -1047,6 +1221,7 @@ mod tests {
         let t1 = std::time::Instant::now();
         let sigs2 = sign_unsigned_actions(&pczt_bytes, &ask);
         finalize_transaction(FinalizeInputs {
+            network: None,
             pczt_bytes: pczt_bytes.clone(),
             orchard_signatures: sigs2,
             ironwood_signatures: vec![],
@@ -1430,7 +1605,7 @@ mod tests {
             .collect();
 
         let mut signer =
-            PcztSigner::new(pczt).expect("sign_unsigned_ironwood_actions: Signer::new");
+            pczt_signer(pczt, None).expect("sign_unsigned_ironwood_actions: Signer::new");
         for idx in &unsigned_indices {
             signer
                 .sign_ironwood(UnwrapErr(SysRng), *idx, ask)
@@ -1548,6 +1723,7 @@ mod tests {
         let ironwood_signatures = sign_unsigned_ironwood_actions(&pczt_bytes, &ask);
 
         let out = finalize_transaction(FinalizeInputs {
+            network: None,
             pczt_bytes,
             orchard_signatures: vec![],
             ironwood_signatures,
@@ -1582,6 +1758,7 @@ mod tests {
         let transparent_sig = valid_transparent_der_signature(&pczt_bytes, 0, &t_sk);
 
         let out = finalize_transaction(FinalizeInputs {
+            network: None,
             pczt_bytes,
             orchard_signatures: vec![],
             ironwood_signatures,
@@ -1621,6 +1798,7 @@ mod tests {
         let pczt_bytes = build_ironwood_pczt();
         // Pass zero Ironwood sigs when ≥1 real Ironwood spend exists.
         let err = finalize_transaction(FinalizeInputs {
+            network: None,
             pczt_bytes,
             orchard_signatures: vec![],
             ironwood_signatures: vec![],
@@ -1647,6 +1825,7 @@ mod tests {
         };
         let bad_sigs = vec![[0u8; 64]; n];
         let err = finalize_transaction(FinalizeInputs {
+            network: None,
             pczt_bytes,
             orchard_signatures: vec![],
             ironwood_signatures: bad_sigs,
@@ -1668,6 +1847,7 @@ mod tests {
         let orchard_signatures = sign_unsigned_actions(&pczt_bytes, &ask);
 
         let out = finalize_transaction(FinalizeInputs {
+            network: None,
             pczt_bytes: pczt_bytes.clone(),
             orchard_signatures,
             ironwood_signatures: vec![],
@@ -1715,7 +1895,7 @@ mod tests {
             "fixture transparent-input count must match the golden PCZT"
         );
 
-        let signer = PcztSigner::new(pczt).expect("Signer::new on golden PCZT");
+        let signer = pczt_signer(pczt, None).expect("Signer::new on golden PCZT");
 
         for (index, (sig_hex, pubkey_hex)) in transparent_inputs.iter().enumerate() {
             let raw = hex::decode(sig_hex)

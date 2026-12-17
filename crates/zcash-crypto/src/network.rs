@@ -141,23 +141,15 @@ impl From<LocalNetwork> for AnyZcashNetwork {
 /// A caller whose regtest node schedules its upgrades differently overrides
 /// individual heights with [`RegtestActivationHeights`] (see
 /// [`resolve_any_network`]); every height it leaves unset keeps the value here.
-pub const ZCASH_REGTEST: LocalNetwork = LocalNetwork {
-    overwinter: Some(BlockHeight::from_u32(1)),
-    sapling: Some(BlockHeight::from_u32(1)),
-    blossom: Some(BlockHeight::from_u32(1)),
-    heartwood: Some(BlockHeight::from_u32(1)),
-    canopy: Some(BlockHeight::from_u32(1)),
-    nu5: Some(BlockHeight::from_u32(2)),
-    nu6: Some(BlockHeight::from_u32(2)),
-    nu6_1: Some(BlockHeight::from_u32(2)),
-    nu6_2: Some(BlockHeight::from_u32(2)),
-    nu6_3: Some(BlockHeight::from_u32(2)),
-    // Not part of the canonical regtest set: a regtest node only reaches NU7 when its
-    // `nuparams` schedule it, which a caller then mirrors with
-    // `RegtestActivationHeights::nu7`.
-    nu7: None,
-    // Likewise, through `RegtestActivationHeights::nu8`.
-    nu8: None,
+pub const ZCASH_REGTEST: LocalNetwork = match LocalNetwork::new(&[
+    (NetworkUpgrade::Canopy, BlockHeight::from_u32(1)),
+    // NU7 and NU8 are not part of the canonical regtest set: a regtest node only reaches them
+    // when its `nuparams` schedule them, which a caller then mirrors with
+    // `RegtestActivationHeights::nu7` and `RegtestActivationHeights::nu8`.
+    (NetworkUpgrade::Nu6_3, BlockHeight::from_u32(2)),
+]) {
+    Ok(network) => network,
+    Err(_) => panic!("the canonical regtest schedule is ordered"),
 };
 
 /// Caller-supplied regtest activation heights, one per network upgrade.
@@ -208,37 +200,28 @@ impl RegtestActivationHeights {
             }
         };
         let base = ZCASH_REGTEST;
-        let local = LocalNetwork {
-            overwinter: pick("overwinter", self.overwinter, base.overwinter)?,
-            sapling: pick("sapling", self.sapling, base.sapling)?,
-            blossom: pick("blossom", self.blossom, base.blossom)?,
-            heartwood: pick("heartwood", self.heartwood, base.heartwood)?,
-            canopy: pick("canopy", self.canopy, base.canopy)?,
-            nu5: pick("nu5", self.nu5, base.nu5)?,
-            nu6: pick("nu6", self.nu6, base.nu6)?,
-            nu6_1: pick("nu6_1", self.nu6_1, base.nu6_1)?,
-            nu6_2: pick("nu6_2", self.nu6_2, base.nu6_2)?,
-            nu6_3: pick("nu6_3", self.nu6_3, base.nu6_3)?,
-            nu7: pick("nu7", self.nu7, base.nu7)?,
-            nu8: pick("nu8", self.nu8, base.nu8)?,
-        };
-
         let schedule = [
-            ("overwinter", local.overwinter),
-            ("sapling", local.sapling),
-            ("blossom", local.blossom),
-            ("heartwood", local.heartwood),
-            ("canopy", local.canopy),
-            ("nu5", local.nu5),
-            ("nu6", local.nu6),
-            ("nu6_1", local.nu6_1),
-            ("nu6_2", local.nu6_2),
-            ("nu6_3", local.nu6_3),
-            ("nu7", local.nu7),
-            ("nu8", local.nu8),
-        ];
+            ("overwinter", NetworkUpgrade::Overwinter, self.overwinter),
+            ("sapling", NetworkUpgrade::Sapling, self.sapling),
+            ("blossom", NetworkUpgrade::Blossom, self.blossom),
+            ("heartwood", NetworkUpgrade::Heartwood, self.heartwood),
+            ("canopy", NetworkUpgrade::Canopy, self.canopy),
+            ("nu5", NetworkUpgrade::Nu5, self.nu5),
+            ("nu6", NetworkUpgrade::Nu6, self.nu6),
+            ("nu6_1", NetworkUpgrade::Nu6_1, self.nu6_1),
+            ("nu6_2", NetworkUpgrade::Nu6_2, self.nu6_2),
+            ("nu6_3", NetworkUpgrade::Nu6_3, self.nu6_3),
+            ("nu7", NetworkUpgrade::Nu7, self.nu7),
+            ("nu8", NetworkUpgrade::Nu8, self.nu8),
+        ]
+        .into_iter()
+        .map(|(name, upgrade, over)| {
+            pick(name, over, base.activation_height(upgrade)).map(|h| (name, upgrade, h))
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
+
         for pair in schedule.windows(2) {
-            let ((prev_name, prev), (name, cur)) = (pair[0], pair[1]);
+            let ((prev_name, _, prev), (name, _, cur)) = (pair[0], pair[1]);
             match (prev, cur) {
                 (None, Some(_)) => {
                     return Err(Error::Derivation(format!(
@@ -251,7 +234,13 @@ impl RegtestActivationHeights {
                 _ => {}
             }
         }
-        Ok(local)
+        // Ordered and gapless, so each step activates exactly its own upgrade.
+        let steps: Vec<_> = schedule
+            .iter()
+            .filter_map(|&(_, upgrade, height)| height.map(|h| (upgrade, h)))
+            .collect();
+        LocalNetwork::new(&steps)
+            .map_err(|e| Error::Derivation(format!("regtest activation schedule: {e:?}")))
     }
 }
 
@@ -564,8 +553,14 @@ mod tests {
             ..Default::default()
         };
         let local = heights.to_local_network().unwrap();
-        assert_eq!(local.nu7, Some(BlockHeight::from_u32(2)));
-        assert_eq!(local.nu6_3, Some(BlockHeight::from_u32(2)));
+        assert_eq!(
+            local.activation_height(NetworkUpgrade::Nu7),
+            Some(BlockHeight::from_u32(2))
+        );
+        assert_eq!(
+            local.activation_height(NetworkUpgrade::Nu6_3),
+            Some(BlockHeight::from_u32(2))
+        );
     }
 
     #[test]
@@ -657,7 +652,10 @@ mod tests {
             ..Default::default()
         };
         let local = heights.to_local_network().unwrap();
-        assert_eq!(local.nu8, Some(BlockHeight::from_u32(20)));
+        assert_eq!(
+            local.activation_height(NetworkUpgrade::Nu8),
+            Some(BlockHeight::from_u32(20))
+        );
 
         let out_of_order = RegtestActivationHeights {
             nu7: Some(20),
