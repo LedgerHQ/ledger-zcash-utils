@@ -281,7 +281,7 @@ export interface BuildTransactionParams {
   regtestActivationHeights?: RegtestActivationHeightsJs
   /**
    * NU8 activation height on `"mainnet"` or `"testnet"`, in place of the
-   * height this package carries for that network, if any: from that height,
+   * height the bundled consensus parameters give that network: from that height,
    * the transaction is built under the NU8 consensus branch id, and before
    * it, its expiry stays below it. Must be above the network's NU7 activation
    * height. Refused with `"regtest"`, whose schedule sets NU8 through
@@ -403,7 +403,7 @@ export interface BuildIronwoodTransactionParams {
   regtestActivationHeights?: RegtestActivationHeightsJs
   /**
    * NU8 activation height on `"mainnet"` or `"testnet"`, in place of the
-   * height this package carries for that network, if any: from that height,
+   * height the bundled consensus parameters give that network: from that height,
    * the transaction is built under the NU8 consensus branch id, and before
    * it, its expiry stays below it. Must be above the network's NU7 activation
    * height. Refused with `"regtest"`, whose schedule sets NU8 through
@@ -494,6 +494,16 @@ export interface FinalizeTransactionParams {
   ironwoodSignatures?: Array<string>
   /** One DER-hex secp256k1 signature per transparent input (empty for pure shielded). */
   transparentSignatures: Array<string>
+  /**
+   * `"mainnet"`, `"testnet"` or `"regtest"`: the network the transaction was built
+   * for, as passed to `buildTransaction` or `buildIronwoodTransaction`. When given,
+   * a PCZT built for another network is refused, and each output's recorded user
+   * address is checked as an address of this network. Required for a regtest build
+   * that pays a unified address: without it the network is read from the PCZT's
+   * coin type, which cannot tell regtest from testnet, and the regtest address is
+   * refused.
+   */
+  network?: string
 }
 /** Result of a successful `finalizeTransaction` call. */
 export interface FinalizeTransactionResult {

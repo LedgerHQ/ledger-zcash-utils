@@ -743,9 +743,8 @@ pub fn build_transaction(inputs: BuildInputs) -> Result<BuildOutput, Error> {
     pczt_parts.expiry_height =
         cap_expiry_below_next_activation(&network, target, pczt_parts.expiry_height)?;
 
-    let pczt: Pczt = Creator::build_from_parts(pczt_parts).ok_or_else(|| {
-        Error::Craft("PCZT Creator rejected the PcztParts (unsupported tx version)".into())
-    })?;
+    let pczt: Pczt = Creator::build_from_parts(pczt_parts)
+        .map_err(|e| Error::Craft(format!("PCZT Creator: {e:?}")))?;
 
     // Stamp ZIP-32 derivation paths only when an Orchard bundle is present.
     // For Public→Public there is no Orchard bundle; `update_orchard_with` errors
@@ -766,7 +765,8 @@ pub fn build_transaction(inputs: BuildInputs) -> Result<BuildOutput, Error> {
         .map_err(|e| Error::Craft(format!("PCZT IoFinalizer: {e:?}")))?;
 
     // Generate the Orchard proof only when the bundle exists.
-    let prover = Prover::new(pczt);
+    let prover =
+        Prover::new(pczt).map_err(|e| Error::Craft(format!("PCZT Prover: {e:?}")))?;
     let pczt = if prover.requires_orchard_proof() {
         prover
             .create_orchard_proof(UnwrapErr(SysRng), orchard_proving_key_for(&network, target))
@@ -851,6 +851,7 @@ fn stamp_spend_derivations(
     ];
 
     Updater::new(pczt)
+        .map_err(|e| Error::Craft(format!("PCZT Updater: {e:?}")))?
         .update_orchard_with(|mut updater| {
             let action_count = updater.bundle().actions().len();
             for i in 0..action_count {
@@ -961,6 +962,7 @@ fn stamp_output_derivations(
     declared: &std::collections::BTreeMap<[u8; 43], u32>,
 ) -> Result<Pczt, Error> {
     Updater::new(pczt)
+        .map_err(|e| Error::Craft(format!("PCZT Updater: {e:?}")))?
         .update_orchard_with(|mut updater| {
             let recipients: Vec<Option<[u8; 43]>> = updater
                 .bundle()
@@ -996,6 +998,7 @@ fn stamp_ironwood_output_derivations(
     declared: &std::collections::BTreeMap<[u8; 43], u32>,
 ) -> Result<Pczt, Error> {
     Updater::new(pczt)
+        .map_err(|e| Error::Craft(format!("PCZT Updater: {e:?}")))?
         .update_ironwood_with(|mut updater| {
             let recipients: Vec<Option<[u8; 43]>> = updater
                 .bundle()
@@ -1126,6 +1129,7 @@ fn stamp_transparent_derivations(
     };
 
     Updater::new(pczt)
+        .map_err(|e| Error::Craft(format!("PCZT Updater: {e:?}")))?
         .update_transparent_with(|mut updater| {
             for (i, (pubkey, derivation)) in input_derivations.into_iter().enumerate() {
                 updater.update_input_with(i, |mut input| {
@@ -1282,7 +1286,8 @@ fn stamp_user_addresses(
         return Ok(pczt);
     }
 
-    let updater = Updater::new(pczt);
+    let updater =
+        Updater::new(pczt).map_err(|e| Error::Craft(format!("PCZT Updater: {e:?}")))?;
     let updater = if user_addresses.orchard.is_empty() {
         updater
     } else {
@@ -1323,6 +1328,7 @@ fn stamp_transparent_user_addresses(
     addresses: &[(usize, String)],
 ) -> Result<Pczt, Error> {
     Updater::new(pczt)
+        .map_err(|e| Error::Craft(format!("PCZT Updater: {e:?}")))?
         .update_transparent_with(|mut updater| {
             for (index, address) in addresses {
                 let address = address.clone();
@@ -2023,9 +2029,8 @@ pub fn build_ironwood_transaction(inputs: IronwoodBuildInputs) -> Result<BuildOu
     pczt_parts.expiry_height =
         cap_expiry_below_next_activation(&network, target, pczt_parts.expiry_height)?;
 
-    let pczt: Pczt = Creator::build_from_parts(pczt_parts).ok_or_else(|| {
-        Error::Craft("PCZT Creator rejected the PcztParts (unsupported tx version)".into())
-    })?;
+    let pczt: Pczt = Creator::build_from_parts(pczt_parts)
+        .map_err(|e| Error::Craft(format!("PCZT Creator: {e:?}")))?;
 
     let pczt = stamp_ironwood_spend_derivations(pczt, &network, seed_fingerprint, account_index)?;
     let pczt = if declared.is_empty() {
@@ -2039,7 +2044,8 @@ pub fn build_ironwood_transaction(inputs: IronwoodBuildInputs) -> Result<BuildOu
         .map_err(|e| Error::Craft(format!("PCZT IoFinalizer: {e:?}")))?;
 
     // Generate the Ironwood proof, using the pool-shared `PostNu6_3` key.
-    let prover = Prover::new(pczt);
+    let prover =
+        Prover::new(pczt).map_err(|e| Error::Craft(format!("PCZT Prover: {e:?}")))?;
     let pczt = if prover.requires_ironwood_proof() {
         prover
             .create_ironwood_proof(UnwrapErr(SysRng), ironwood_proving_key())
@@ -2067,7 +2073,7 @@ pub fn build_ironwood_transaction(inputs: IronwoodBuildInputs) -> Result<BuildOu
     // Upstream HW-signer redaction, then serialize as PCZT v2 — the only
     // encoding able to represent a V6 / Ironwood-bearing PCZT (`pczt::v1`
     // refuses both a V6 tx and a non-canonical Ironwood bundle).
-    let pczt = apply_v6_redaction(pczt);
+    let pczt = apply_v6_redaction(pczt)?;
     let pczt_bytes = pczt::v2::Pczt::try_from(pczt)
         .map_err(|e| Error::Craft(format!("PCZT v2 encoding: {e:?}")))?
         .serialize();
@@ -2108,6 +2114,7 @@ fn stamp_ironwood_spend_derivations(
     ];
 
     Updater::new(pczt)
+        .map_err(|e| Error::Craft(format!("PCZT Updater: {e:?}")))?
         .update_ironwood_with(|mut updater| {
             let action_count = updater.bundle().actions().len();
             for i in 0..action_count {
@@ -2280,8 +2287,9 @@ fn zip317_fee_ironwood(
 ///   - `nullifier` and `rk` are never touched — the pczt Redactor role does
 ///     not expose a way to clear them, and the device's signing contract
 ///     needs both.
-fn apply_v6_redaction(pczt: Pczt) -> Pczt {
-    Redactor::new(pczt)
+fn apply_v6_redaction(pczt: Pczt) -> Result<Pczt, Error> {
+    Ok(Redactor::new(pczt)
+        .map_err(|e| Error::Craft(format!("PCZT Redactor: {e:?}")))?
         .redact_orchard_with(|mut r| {
             r.redact_actions(|mut a| {
                 a.clear_cv_net();
@@ -2314,7 +2322,7 @@ fn apply_v6_redaction(pczt: Pczt) -> Pczt {
                 a.replace_enc_ciphertext_with_decrypted_memo_plaintext(NoteVersion::V3);
             });
         })
-        .finish()
+        .finish())
 }
 
 #[cfg(test)]
@@ -3172,6 +3180,51 @@ mod tests {
         );
     }
 
+    /// From V6 a PCZT may defer a bundle's anchor to proving time. This builder
+    /// always sets it, and `parse_pczt` refuses a bundle with actions whose anchor
+    /// is absent rather than reporting one the transaction does not commit to.
+    #[test]
+    fn parse_refuses_an_ironwood_bundle_whose_anchor_is_deferred() {
+        let recipient = make_fvk().address_at(0u32, Scope::External);
+        let inputs = make_single_ironwood_spend_inputs(
+            Network::MainNetwork,
+            IronwoodDestination::Ironwood(recipient),
+            10_000,
+        );
+        let pczt_bytes = build_ironwood_transaction(inputs)
+            .expect("build")
+            .pczt_bytes;
+
+        let anchor = Pczt::parse(&pczt_bytes)
+            .expect("parse")
+            .ironwood()
+            .anchor()
+            .expect("the builder sets the Ironwood anchor");
+        let mut present = vec![0x01];
+        present.extend_from_slice(&anchor);
+        let at = pczt_bytes
+            .windows(present.len())
+            .position(|w| w == present.as_slice())
+            .expect("the encoded PCZT carries the anchor as a present option");
+        assert_eq!(
+            pczt_bytes
+                .windows(present.len())
+                .filter(|w| *w == present.as_slice())
+                .count(),
+            1,
+            "the anchor must be located unambiguously"
+        );
+        let mut deferred = pczt_bytes[..at].to_vec();
+        deferred.push(0x00);
+        deferred.extend_from_slice(&pczt_bytes[at + present.len()..]);
+
+        let err = crate::parse::parse_pczt(&deferred).expect_err("a deferred anchor is refused");
+        assert!(
+            err.to_string().contains("anchor is deferred"),
+            "unexpected error: {err}"
+        );
+    }
+
     #[test]
     fn transparent_output_records_the_user_address_and_change_does_not() {
         let network = Network::MainNetwork;
@@ -3243,7 +3296,6 @@ mod tests {
 
     /// The transaction id and every signature hash of `pczt`, as the Signer computes them.
     fn digests(pczt: Pczt) -> (String, [u8; 32], Vec<[u8; 32]>) {
-        use pczt::roles::signer::Signer;
         use zcash_primitives::transaction::txid::TxIdDigester;
 
         let txid = format!(
@@ -3255,7 +3307,7 @@ mod tests {
                 .expect("txid digest")
         );
         let n_inputs = pczt.transparent().inputs().len();
-        let signer = Signer::new(pczt).expect("signer");
+        let signer = crate::finalize::pczt_signer(pczt, None).expect("signer");
         let transparent = (0..n_inputs)
             .map(|i| signer.transparent_sighash(i).expect("transparent sighash"))
             .collect();
@@ -3715,6 +3767,7 @@ mod tests {
         // Re-parse and inspect the Orchard spends via the Updater's read access.
         let parsed = Pczt::parse(&out.pczt_bytes).expect("PCZT must parse");
         Updater::new(parsed)
+            .expect("updater")
             .update_orchard_with(|updater| {
                 let actions = updater.bundle().actions();
                 // With a change output the builder pads to >= 2 actions (one
@@ -3763,6 +3816,7 @@ mod tests {
 
         let parsed = Pczt::parse(&out.pczt_bytes).expect("PCZT must parse");
         Updater::new(parsed)
+            .expect("updater")
             .update_orchard_with(|updater| {
                 let bundle = updater.bundle();
                 assert!(!bundle.actions().is_empty(), "no orchard actions");
@@ -3794,7 +3848,7 @@ mod tests {
                 }
                 // Bundle-level fields the device reads after the actions:
                 // flags(1), value_sum, anchor(32).
-                assert_eq!(bundle.anchor().to_bytes().len(), 32);
+                assert_eq!(bundle.anchor().expect("anchor").to_bytes().len(), 32);
                 Ok(())
             })
             .expect("updater read-back must succeed");
@@ -4545,6 +4599,7 @@ mod tests {
         let parsed = Pczt::parse(&out.pczt_bytes).expect("PCZT must re-parse");
 
         Updater::new(parsed)
+            .expect("updater")
             .update_transparent_with(|updater| {
                 let bundle = updater.bundle();
 
@@ -5424,12 +5479,12 @@ mod tests {
         let pczt_result = builder
             .build_for_pczt(UnwrapErr(SysRng), &fee_rule)
             .unwrap();
-        let pczt: Pczt = Creator::build_from_parts(pczt_result.pczt_parts).unwrap();
+        let pczt: Pczt = Creator::build_from_parts(pczt_result.pczt_parts).expect("creator");
         let pczt = IoFinalizer::new(pczt)
             .finalize_io(UnwrapErr(SysRng))
             .unwrap();
 
-        let prover = Prover::new(pczt);
+        let prover = Prover::new(pczt).expect("prover");
         assert!(prover.requires_orchard_proof());
         assert!(prover.requires_ironwood_proof());
 
@@ -5441,8 +5496,8 @@ mod tests {
             .expect("the shared PostNu6_3 key must prove the Ironwood bundle")
             .finish();
 
-        assert!(!Prover::new(pczt.clone()).requires_orchard_proof());
-        assert!(!Prover::new(pczt).requires_ironwood_proof());
+        assert!(!Prover::new(pczt.clone()).expect("prover").requires_orchard_proof());
+        assert!(!Prover::new(pczt).expect("prover").requires_ironwood_proof());
     }
 
     /// Builds a balanced, single-Ironwood-spend `IronwoodBuildInputs` whose
@@ -5547,6 +5602,7 @@ mod tests {
 
         let parsed = Pczt::parse(&out.pczt_bytes).expect("PCZT must parse");
         Updater::new(parsed)
+            .expect("updater")
             .update_ironwood_with(|updater| {
                 let actions = updater.bundle().actions();
                 assert!(!actions.is_empty());
@@ -5889,12 +5945,14 @@ mod tests {
     /// Regtest with NU5 live from height 2 and a later upgrade (NU6.1) activating
     /// at `activation`, with the upgrades after it left undefined.
     fn regtest_with_next_upgrade_at(activation: u32) -> AnyZcashNetwork {
-        AnyZcashNetwork::Local(LocalNetwork {
-            nu6_1: Some(BlockHeight::from_u32(activation)),
-            nu6_2: None,
-            nu6_3: None,
-            ..ZCASH_REGTEST
-        })
+        AnyZcashNetwork::Local(
+            LocalNetwork::new(&[
+                (NetworkUpgrade::Canopy, BlockHeight::from_u32(1)),
+                (NetworkUpgrade::Nu6, BlockHeight::from_u32(2)),
+                (NetworkUpgrade::Nu6_1, BlockHeight::from_u32(activation)),
+            ])
+            .expect("ordered schedule"),
+        )
     }
 
     fn transparent_only_inputs(network: AnyZcashNetwork, target_height: u32) -> BuildInputs {
@@ -6072,11 +6130,13 @@ mod tests {
     /// literally so that a pin carrying another height (or none) fails here.
     const TESTNET_NU8_ACTIVATION_HEIGHT: u32 = 4_726_000;
 
+    /// The mainnet NU8 activation height the pinned `zcash_protocol` defines (ZIP 280).
+    const MAINNET_NU8_ACTIVATION_HEIGHT: u32 = 3_685_000;
+
     /// The NU8 consensus branch id ZIP 280 assigns.
     const NU8_BRANCH_ID: u32 = 0x42e1_3092;
 
-    /// A mainnet NU8 height the caller supplies, as a wallet does before the pinned
-    /// `zcash_protocol` knows one.
+    /// A mainnet NU8 height the caller supplies in place of the pinned one.
     const SUPPLIED_MAINNET_NU8_HEIGHT: u32 = MAINNET_NU7_ACTIVATION_HEIGHT + 100_000;
 
     fn mainnet_with_supplied_nu8() -> AnyZcashNetwork {
@@ -6101,15 +6161,14 @@ mod tests {
     }
 
     #[test]
-    fn mainnet_has_no_nu8_height_until_the_caller_supplies_one() {
-        assert_eq!(
-            Network::MainNetwork.activation_height(NetworkUpgrade::Nu8),
-            None
-        );
+    fn mainnet_nu8_height_is_the_pinned_one_unless_the_caller_supplies_another() {
+        let at = |h: u32| BranchId::for_height(&Network::MainNetwork, BlockHeight::from_u32(h));
+        assert_eq!(at(MAINNET_NU8_ACTIVATION_HEIGHT - 1), BranchId::Nu7);
+        assert_eq!(at(MAINNET_NU8_ACTIVATION_HEIGHT), BranchId::Nu8);
         let past_nu7 = BlockHeight::from_u32(MAINNET_NU7_ACTIVATION_HEIGHT + 1);
         assert_eq!(
             next_activation_height(&AnyZcashNetwork::Named(Network::MainNetwork), past_nu7),
-            None
+            Some(BlockHeight::from_u32(MAINNET_NU8_ACTIVATION_HEIGHT))
         );
         assert_eq!(
             next_activation_height(&mainnet_with_supplied_nu8(), past_nu7),
