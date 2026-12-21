@@ -261,6 +261,23 @@ class ZcashFfiModule internal constructor(
 
     private external fun nativeSyncFree(handle: Long)
 
+    private external fun nativeBuildTransaction(paramsJson: String?, outStatus: IntArray): String?
+
+    private external fun nativeBuildIronwoodTransaction(
+        paramsJson: String?,
+        outStatus: IntArray
+    ): String?
+
+    private external fun nativeParsePczt(pcztHex: String?, outStatus: IntArray): String?
+
+    private external fun nativeFinalizeTransaction(paramsJson: String?, outStatus: IntArray): String?
+
+    private external fun nativeBroadcastTransaction(
+        grpcUrl: String?,
+        txHex: String?,
+        outStatus: IntArray
+    ): String?
+
     companion object {
         const val NAME = "ZcashFfiModule"
         const val CODE_UNAVAILABLE = "ZCASH_FFI_UNAVAILABLE"

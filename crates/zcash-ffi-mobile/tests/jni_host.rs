@@ -5,7 +5,7 @@
 //! through the invocation API, and `JNI_OnLoad` is called with that JVM: exactly
 //! what `System.loadLibrary` does on a device, with the library living in this
 //! test binary instead of a `.so`. A one-class Java stand-in for the app's Kotlin
-//! module (`tests/java`) then calls the eight registered methods, which call the
+//! module (`tests/java`) then calls the thirteen registered methods, which call the
 //! real engine against the mock lightwalletd service of `tests/common`.
 //!
 //! A JVM can be created once per process, so every assertion is in one test. It
@@ -24,7 +24,7 @@ use std::ffi::{c_void, CStr, CString};
 use std::path::PathBuf;
 use std::process::Command;
 
-use common::{block_time, MockConfig, MockServer};
+use common::{block_time, fixture, MockConfig, MockServer};
 use jni::errors::Error;
 use jni::objects::{JIntArray, JLongArray, JObject, JString, JValue, JValueOwned};
 use jni::strings::JNIStr;
@@ -412,6 +412,106 @@ fn the_jni_wrappers_answer_from_a_real_jvm() {
         let (status, message) = finish(env, scanning);
         assert_eq!((status, message.as_deref()), (ZCASH_ERR_CANCELLED, Some("sync was cancelled")));
         handle_call(env, jni_str!("nativeSyncFree"), scanning);
+
+        // The write path: the same answers as the C ABI, from the JVM.
+        let one = jni_sig!("(Ljava/lang/String;[I)Ljava/lang/String;");
+        let two = jni_sig!("(Ljava/lang/String;Ljava/lang/String;[I)Ljava/lang/String;");
+        let signed = fixture::orchard();
+        let (status, parsed) = call(env, &module, jni_str!("nativeParsePczt"), &one, &[Some(&signed.pczt_hex)], &[]);
+        let c_parsed = {
+            let hex = c_string(&signed.pczt_hex);
+            let mut out = std::ptr::null_mut();
+            let status = unsafe { zcash_parse_pczt(hex.as_ptr(), &mut out) };
+            let s = unsafe { CStr::from_ptr(out) }.to_str().unwrap().to_string();
+            unsafe { zcash_string_free(out) };
+            (status, Some(s))
+        };
+        assert_eq!((status, parsed), c_parsed);
+        let (status, message) = call(env, &module, jni_str!("nativeParsePczt"), &one, &[None], &[]);
+        assert_eq!((status, message.as_deref()), (ZCASH_ERR_NULL_ARG, Some("pczt_hex is null")));
+        let (status, message) = call(env, &module, jni_str!("nativeParsePczt"), &one, &[Some("zz-secret")], &[]);
+        assert_eq!((status, message.as_deref()), (ZCASH_ERR_INVALID_ARG, Some("pczt_hex is not valid hex")));
+
+        let sigs: Vec<String> = signed.signatures.iter().map(hex::encode).collect();
+        let finalize_params = json!({"pczt": signed.pczt_hex, "orchardSignatures": sigs, "transparentSignatures": []}).to_string();
+        let (status, value) = call(env, &module, jni_str!("nativeFinalizeTransaction"), &one, &[Some(&finalize_params)], &[]);
+        assert_eq!(status, ZCASH_OK, "{value:?}");
+        let finalized: Value = serde_json::from_str(&value.unwrap()).unwrap();
+        assert_eq!(finalized["txid"].as_str().unwrap().len(), 64);
+        let (status, message) = call(env, &module, jni_str!("nativeFinalizeTransaction"), &one, &[None], &[]);
+        assert_eq!((status, message.as_deref()), (ZCASH_ERR_NULL_ARG, Some("params_json is null")));
+        let (status, message) = call(env, &module, jni_str!("nativeFinalizeTransaction"), &one, &[Some("{")], &[]);
+        assert_eq!((status, message.as_deref()), (ZCASH_ERR_INVALID_ARG, Some("params_json is not valid: truncated JSON")));
+
+        let tx_hex = finalized["txHex"].as_str().unwrap().to_string();
+        let name = jni_str!("nativeBroadcastTransaction");
+        let (status, txid) = call(env, &module, name, &two, &[Some(&url), Some(&tx_hex)], &[]);
+        assert_eq!((status, txid.as_deref()), (ZCASH_OK, finalized["txid"].as_str()));
+        assert_eq!(mock.sent(), vec![hex::decode(&tx_hex).unwrap()]);
+        let (status, message) = call(env, &module, name, &two, &[None, Some(&tx_hex)], &[]);
+        assert_eq!((status, message.as_deref()), (ZCASH_ERR_NULL_ARG, Some("grpc_url is null")));
+        let (status, message) = call(env, &module, name, &two, &[Some(&url), None], &[]);
+        assert_eq!((status, message.as_deref()), (ZCASH_ERR_NULL_ARG, Some("tx_hex is null")));
+        let (status, message) = call(env, &module, name, &two, &[Some(&url), Some("zz-secret")], &[]);
+        assert_eq!((status, message.as_deref()), (ZCASH_ERR_INVALID_ARG, Some("tx_hex is not valid hex")));
+
+        // Undecodable strings are a status for each write method, no exception.
+        let (status, message) = call_with(env, jni_str!("nativeParsePczt"), &one, &[&lone]);
+        assert_eq!((status, message.as_deref()), (ZCASH_ERR_INVALID_UTF8, Some("pczt_hex is not valid UTF-8")));
+        let (status, message) = call_with(env, jni_str!("nativeFinalizeTransaction"), &one, &[&lone]);
+        assert_eq!((status, message.as_deref()), (ZCASH_ERR_INVALID_UTF8, Some("params_json is not valid UTF-8")));
+        let good_tx: JObject = env.new_string(&tx_hex)?.into();
+        let (status, message) = call_with(env, name, &two, &[&good_url, &lone]);
+        assert_eq!((status, message.as_deref()), (ZCASH_ERR_INVALID_UTF8, Some("tx_hex is not valid UTF-8")));
+        let (status, message) = call_with(env, name, &two, &[&lone, &good_tx]);
+        assert_eq!((status, message.as_deref()), (ZCASH_ERR_INVALID_UTF8, Some("grpc_url is not valid UTF-8")));
+        assert!(!env.exception_check(), "an undecodable write argument left an exception");
+
+        // The builders: a proof-free public-to-public build answers like the C ABI.
+        let build_mock = MockServer::start(MockConfig {
+            tip: 2_800_010,
+            ..MockConfig::default()
+        });
+        let account = fixture::account();
+        let build_params = json!({
+            "grpcUrl": build_mock.url, "transparentAccountPubkey": account.account_pubkey_hex,
+            "network": "mainnet", "seedFingerprint": "42".repeat(32), "accountIndex": 0,
+            "feeZat": "10000", "spends": [],
+            "transparentInputs": [account.transparent_input(100_000)],
+            "outputs": [{"address": "t1Hsc1LR8yKnbbe3twRp88p6vFfC5t7DLbs", "valueZat": "10000"}],
+            "anchorHeight": 2_800_000,
+        })
+        .to_string();
+        let (status, value) = call(env, &module, jni_str!("nativeBuildTransaction"), &one, &[Some(&build_params)], &[]);
+        assert_eq!(status, ZCASH_OK, "{value:?}");
+        let built: Value = serde_json::from_str(&value.unwrap()).unwrap();
+        assert_eq!((built["nActionsOrchard"].clone(), built["nTransparentOutputs"].clone()), (json!(0), json!(2)));
+        assert!(built["pcztHex"].as_str().is_some_and(|h| h.len() > 100));
+        for method in [jni_str!("nativeBuildTransaction"), jni_str!("nativeBuildIronwoodTransaction")] {
+            let (status, message) = call(env, &module, method, &one, &[None], &[]);
+            assert_eq!((status, message.as_deref()), (ZCASH_ERR_NULL_ARG, Some("params_json is null")));
+            let (status, message) = call(env, &module, method, &one, &[Some("{\"grpcUrl\":1}")], &[]);
+            assert_eq!((status, message.as_deref()), (ZCASH_ERR_INVALID_ARG, Some("params_json is not valid: wrong shape")));
+            let (status, message) = call_with(env, method, &one, &[&lone]);
+            assert_eq!((status, message.as_deref()), (ZCASH_ERR_INVALID_UTF8, Some("params_json is not valid UTF-8")));
+        }
+        assert!(!env.exception_check(), "a builder call left an exception");
+
+        // A panic behind the JNI boundary is a status for the write methods too.
+        for (method, sig, args) in [
+            (jni_str!("nativeBuildTransaction"), &one, vec![Some("{")]),
+            (jni_str!("nativeBuildIronwoodTransaction"), &one, vec![Some("{")]),
+            (jni_str!("nativeParsePczt"), &one, vec![Some("zz")]),
+            (jni_str!("nativeFinalizeTransaction"), &one, vec![Some("{")]),
+            (jni_str!("nativeBroadcastTransaction"), &two, vec![Some("u"), Some("zz")]),
+        ] {
+            force_call_panic_for_host_test(true);
+            let (status, message) = call(env, &module, method, sig, &args, &[]);
+            force_call_panic_for_host_test(false);
+            assert_eq!((status, message.as_deref()), (ZCASH_ERR_PANIC, Some("panic caught at FFI boundary")), "{method:?}");
+            assert!(!env.exception_check(), "a panic left an exception");
+            assert_eq!(call(env, &module, method, sig, &args, &[]).0, ZCASH_ERR_INVALID_ARG, "{method:?} after a panic");
+        }
 
         assert!(!env.exception_check(), "a Java exception is pending");
         Ok(())

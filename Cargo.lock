@@ -3480,11 +3480,13 @@ dependencies = [
  "anyhow",
  "futures",
  "hex",
+ "incrementalmerkletree",
  "jni",
  "orchard",
  "rayon",
  "serde",
  "serde_json",
+ "shardtree",
  "tokio",
  "tonic",
  "tonic-prost",
@@ -3495,6 +3497,7 @@ dependencies = [
  "zcash_note_encryption",
  "zcash_primitives",
  "zcash_protocol",
+ "zcash_transparent",
 ]
 
 [[package]]
