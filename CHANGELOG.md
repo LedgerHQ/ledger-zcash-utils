@@ -1,5 +1,12 @@
 # @ledgerhq/zcash-utils
 
+## 2.15.0
+
+### Minor Changes
+
+- c73070b: `finalizeTransaction` takes an optional `network`, the one passed to `buildTransaction`. With it, a PCZT built for another network is refused, and a regtest build that pays a unified address finalizes: without it, the network is read from the PCZT's coin type, which cannot tell regtest from testnet, so the regtest address recorded on the output is refused.
+- c73070b: Build on the librustzcash releases that schedule NU8 on both networks (mainnet 3,685,000, testnet 4,726,000), in place of a pre-release revision that scheduled it on testnet only. `nu8ActivationHeight` now replaces the mainnet height rather than supplying a missing one.
+
 ## 2.14.0
 
 ### Minor Changes
